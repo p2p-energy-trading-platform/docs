@@ -24,4 +24,3 @@ The simulator should maintain a dedicated storage mechanism for simulated user r
 When a scenario requests a user, the user management module should retrieve the corresponding record, verify its current status, and provide the required information to the requesting module.
 
 Authentication credentials and tokens must be handled separately from ordinary user information and protected appropriately.
-
