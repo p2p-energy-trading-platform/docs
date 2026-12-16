@@ -1,5 +1,4 @@
-
-# 07 – User Cleanup
+# 10 – User Cleanup
 
 ## 1. Overview
 

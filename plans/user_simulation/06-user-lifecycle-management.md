@@ -1,5 +1,4 @@
-
-# 03 – User Lifecycle Management
+# 06 – User Lifecycle Management
 
 ## 1. Overview
 
