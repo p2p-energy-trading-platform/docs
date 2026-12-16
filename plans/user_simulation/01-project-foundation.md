@@ -1,3 +1,7 @@
+---
+connie-title: User Simulation - Project Foundation
+---
+
 # 01 – Project Foundation
 
 ## 1. Overview

@@ -1,3 +1,7 @@
+---
+connie-title: User Simulation - Credential Management
+---
+
 # 08 – Credential Management
 
 ## 1. Overview

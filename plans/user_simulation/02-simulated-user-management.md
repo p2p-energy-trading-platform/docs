@@ -1,3 +1,7 @@
+---
+connie-title: User Simulation - Simulated User Management
+---
+
 # 02 – Simulated User Management
 
 ## 1. Overview
