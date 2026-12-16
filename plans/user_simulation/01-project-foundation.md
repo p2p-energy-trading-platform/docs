@@ -1,6 +1,6 @@
-01 – Project Foundation
+# 01 – Project Foundation
 
-1. Overview
+## 1. Overview
 
 The Project Foundation establishes the technical and architectural foundation of the GridX User Simulation application.
 
@@ -10,9 +10,9 @@ The application will act as an automated operator that manages simulated users, 
 
 The application must be capable of running autonomously through a single command without requiring manual intervention during normal execution.
 
-2. Application Requirements
+## 2. Application Requirements
 
-2.1 Functional Requirements
+### 2.1 Functional Requirements
 
 The application foundation must support the following capabilities in subsequent implementation phases.
 
@@ -33,7 +33,7 @@ The application foundation must support the following capabilities in subsequent
 | 11     | Resource Management      | Manage application resources and ongoing operations safely.            |
 +--------+--------------------------+------------------------------------------------------------------------+
 
-2.2 Non-Functional Requirements
+### 2.2 Non-Functional Requirements
 
 The application must satisfy the following quality requirements.
 
