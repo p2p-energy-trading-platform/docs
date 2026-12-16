@@ -141,13 +141,3 @@ Possible approaches include:
 - Releasing accounts after their assigned execution has completed.
 
 The simulator must not assume that resetting an account is always possible. Any reset operation must use supported GridX functionality and must not bypass platform rules.
-
-## 6. User Status Management
-
-The simulator must maintain the management status of each simulated user throughout its lifecycle.
-
-These statuses represent the internal management state of the simulator. They must not be confused with the actual account statuses maintained by GridX.
-
-The following internal statuses may be used:
-
-| Status | Description
