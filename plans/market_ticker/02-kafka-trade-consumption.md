@@ -1,3 +1,7 @@
+---
+connie-title: Market Ticker Kafka Trade Consumption
+---
+
 
 ---
 connie-title: Market Ticker - Kafka Trade Consumption

@@ -1,3 +1,7 @@
+---
+connie-title: Market Ticker API Gateway and WebSocket Fanout
+---
+
 
 # API Gateway and WebSocket Fanout
 

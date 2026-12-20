@@ -1,3 +1,7 @@
+---
+connie-title: Market Ticker Testing and Observability
+---
+
 
 # Testing and Observability
 

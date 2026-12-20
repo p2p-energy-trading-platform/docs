@@ -1,3 +1,7 @@
+---
+connie-title: Market Ticker Redis Hot Storage and Pub/Sub
+---
+
 
 ---
 connie-title: Market Ticker - Redis Hot Storage and Pub/Sub

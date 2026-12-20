@@ -1,3 +1,7 @@
+---
+connie-title: Market Ticker Architecture
+---
+
 
 ---
 connie-title: Introduction to Market Ticker Service

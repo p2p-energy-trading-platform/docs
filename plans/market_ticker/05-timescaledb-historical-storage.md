@@ -1,3 +1,7 @@
+---
+connie-title: Market Ticker TimescaleDB Historical Storage
+---
+
 
 ---
 connie-title: Market Ticker - TimescaleDB Historical Storage

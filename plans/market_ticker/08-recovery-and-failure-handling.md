@@ -1,3 +1,7 @@
+---
+connie-title: Market Ticker Recovery and Failure Handling
+---
+
 
 # Recovery and Failure Handling
 

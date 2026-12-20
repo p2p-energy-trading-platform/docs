@@ -1,3 +1,7 @@
+---
+connie-title: Market Ticker Candle Aggregation
+---
+
 
 ---
 connie-title: Market Ticker - Candle Aggregation
