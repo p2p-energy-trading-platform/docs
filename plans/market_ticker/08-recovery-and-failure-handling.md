@@ -343,22 +343,26 @@ Alerts should identify sustained consumer lag, repeated ticker restarts, growing
 Recovery must be validated through deliberate failure testing.
 
 **Ticker and Kafka**
+
 - Stop the ticker during trade processing.
 - Restart and verify replay from a safe offset.
 - Confirm duplicate trades do not alter candle values twice.
 - Verify active candle reconstruction.
 
 **Redis and TimescaleDB**
+
 - Interrupt Redis and verify latest-state reconstruction.
 - Restore gateway subscriptions and fresh snapshots.
 - Interrupt TimescaleDB and verify pending writes are retried without duplicates.
 
 **Cold storage and gateway**
+
 - Stop the sink and verify Kafka replay.
 - Restart a gateway and verify client reconnection and subscription restoration.
 - Simulate slow clients and verify bounded queue behaviour.
 
 **End-to-end**
+
 - Produce trades for multiple markets.
 - Interrupt selected components.
 - Restore dependencies and process pending work.

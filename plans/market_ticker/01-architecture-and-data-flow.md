@@ -4,6 +4,7 @@ connie-title: Market Ticker Architecture and Data Flow
 
 
 ---
+
 connie-title: Market Ticker - Architecture and Data Flow
 ---
 

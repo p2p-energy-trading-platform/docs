@@ -4,6 +4,7 @@ connie-title: Market Ticker Candle Aggregation
 
 
 ---
+
 connie-title: Market Ticker - Candle Aggregation
 ---
 
@@ -249,4 +250,3 @@ The Candle Aggregation Engine transforms executed trades into OHLCV candle state
 Its correctness depends on consistent UTC boundaries, accurate OHLCV calculations, deterministic trade ordering, duplicate prevention and controlled finalization.
 
 These candle states feed Redis for live updates and TimescaleDB for historical market data.
-```

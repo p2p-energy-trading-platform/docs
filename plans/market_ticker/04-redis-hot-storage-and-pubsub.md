@@ -4,6 +4,7 @@ connie-title: Market Ticker Redis Hot Storage and Pub/Sub
 
 
 ---
+
 connie-title: Market Ticker - Redis Hot Storage and Pub/Sub
 ---
 
@@ -328,24 +329,28 @@ Use structured logs containing market, timeframe, operation, and error context w
 Validate the implementation through unit, integration, recovery, and multi-instance tests.
 
 **Latest-state storage**
+
 - Verify key naming and complete candle payload retrieval.
 - Verify updates replace previous state.
 - Verify markets and timeframes remain isolated.
 - Verify revision handling.
 
 **Pub/Sub and subscriptions**
+
 - Verify publication reaches the correct channel.
 - Verify multiple clients reuse one local subscription.
 - Verify reference counts and final-client unsubscription.
 - Verify unexpected WebSocket disconnections clean up subscriptions.
 
 **Snapshot synchronization**
+
 - Verify new clients receive the latest snapshot.
 - Verify updates arriving during retrieval are buffered.
 - Verify stale and duplicate revisions are discarded.
 - Verify newer updates are forwarded.
 
 **Recovery and scaling**
+
 - Simulate Redis disconnection and restart.
 - Verify reconnection, resubscription, and fresh snapshots.
 - Run multiple gateway instances with overlapping subscriptions.

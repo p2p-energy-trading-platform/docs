@@ -183,6 +183,7 @@ Runbooks should explain diagnosis, recovery actions and how to verify that proce
 ## 12. Production Readiness Checklist
 
 ### Architecture and correctness
+
 - [ ] Confirm Matching Engine topic, event schema and partition key.
 - [ ] Approve candle intervals, boundaries and late-trade policy.
 - [ ] Define revision and recovery semantics.
@@ -190,6 +191,7 @@ Runbooks should explain diagnosis, recovery actions and how to verify that proce
 - [ ] Verify OHLCV, persistence and live delivery.
 
 ### Reliability and performance
+
 - [ ] Test Kafka replay and ticker recovery.
 - [ ] Test Redis and TimescaleDB outages.
 - [ ] Test gateway and sink recovery.
@@ -198,6 +200,7 @@ Runbooks should explain diagnosis, recovery actions and how to verify that proce
 - [ ] Document scaling limits and RTO/RPO.
 
 ### Security and operations
+
 - [ ] Secure credentials and service communication.
 - [ ] Restrict infrastructure network access.
 - [ ] Configure WebSocket security.

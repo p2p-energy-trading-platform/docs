@@ -266,11 +266,13 @@ Suggested metrics:
 Testing should cover:
 
 **Queue management**
+
 - Verify independent client queues and enforced capacity.
 - Verify memory limits and cleanup.
 - Confirm overflow does not block Redis processing.
 
 **Coalescing**
+
 - Verify newer revisions replace older pending states.
 - Verify different candle identities remain separate.
 - Verify duplicate and stale revisions are ignored.
@@ -278,11 +280,13 @@ Testing should cover:
 - Verify permitted correction revisions.
 
 **WebSocket delivery**
+
 - Simulate slow clients and write timeouts.
 - Confirm healthy clients continue receiving updates.
 - Verify unhealthy-client disconnection and cleanup.
 
 **Load and end-to-end testing**
+
 - Test concurrent connections, update frequency and multiple subscriptions.
 - Monitor memory, queue growth and delivery latency.
 - Confirm Kafka consumption, candle aggregation and Redis updates continue during slow-client conditions.
