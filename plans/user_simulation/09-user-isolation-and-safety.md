@@ -102,7 +102,7 @@ It should maintain dedicated storage for:
 - Account management status.
 - Cleanup records.
 
-The simulator must not directly modify GridX database tables to create, retrieve, or manage accounts.
+The simulator must not directly modify GridX database tables during normal simulation execution. Initial account provisioning is an exception and must be performed only through the dedicated `gridx-workspace` Taskfile provisioning script in an approved non-production environment. Normal GridX account operations must use supported platform APIs.
 
 All GridX account operations must use supported platform interfaces.
 

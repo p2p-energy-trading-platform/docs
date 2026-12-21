@@ -33,32 +33,29 @@ The identification process must consider:
 - Existing execution assignments.
 - Scenario-specific requirements.
 
-### 2.2 Creation
+### 2.2 Provisioning
 
-When no suitable simulated account is available, the simulator must create a new simulated user.
+Simulated GridX accounts must be prepared through the dedicated provisioning process in `gridx-workspace`.
 
-Account creation must follow the existing GridX registration functionality.
+A `Taskfile` command must execute a script that creates the required records in the GridX Auth Service database and User Simulation SQLite database.
 
-The simulator must generate unique registration information and maintain the relationship between its internal Simulation User ID and the GridX User ID.
+The simulator must retrieve the pre-provisioned account information and maintain the relationship between its internal Simulation User ID and the GridX User ID.
 
-### 2.3 Registration Verification
+### 2.3 Account Validation
 
-After account creation, the simulator must verify that the GridX registration process has completed successfully.
+After retrieving a simulated user, the simulator must validate the corresponding GridX account through the supported GridX APIs.
 
-Required verification may include:
+Validation must include:
 
-- Successful registration.
 - Availability of the GridX User ID.
-- Completion of required activation steps.
 - Valid GridX account status.
-- Successful authentication.
-- Availability of required account information.
+- Successful authentication through the existing GridX Login API.
 
-An account must not proceed to scenario participation until all required verification steps are completed.
+An account must not proceed to scenario participation until the required validation and authentication steps are successful.
 
 ### 2.4 Storage
 
-After creating or retrieving a simulated user, the simulator must maintain the required account information in its dedicated storage mechanism.
+After creating or retrieving a simulated user, the simulator must maintain the required account information in SQLite and use in-memory storage for frequently accessed user information and runtime state when appropriate.
 
 The stored information must support future retrieval, account validation, execution assignment, and lifecycle tracking.
 

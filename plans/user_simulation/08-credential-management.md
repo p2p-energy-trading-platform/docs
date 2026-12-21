@@ -10,7 +10,7 @@ Credential Management defines how the GridX User Simulation application securely
 
 Each simulated user must have authentication information associated with the correct GridX account.
 
-The simulator must use the existing GridX authentication functionality rather than implementing a separate authentication mechanism or bypassing the platform's authentication processes.
+The simulator must authenticate pre-provisioned simulated accounts through the existing GridX Login API rather than implementing a separate authentication mechanism or automating email verification.
 
 Credential management must ensure that simulated users can authenticate independently while preventing unauthorized access to credentials and authentication sessions.
 
@@ -46,7 +46,7 @@ It should:
 - Avoid including sensitive authentication information in execution reports.
 - Support secure retrieval of credentials when authentication is required.
 
-The simulator should use appropriate secret management or encryption mechanisms depending on the selected technology and deployment environment.
+The simulator must protect stored credentials and authentication tokens using appropriate secret management or encryption mechanisms. Plaintext passwords and unprotected authentication tokens must not be stored in SQLite.
 
 Sensitive information must not be accessible to unrelated simulation modules.
 

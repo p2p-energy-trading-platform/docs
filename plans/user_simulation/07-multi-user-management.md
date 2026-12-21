@@ -16,7 +16,7 @@ The simulator must maintain the relationship between each simulated user and the
 
 ## 2. Multiple User Creation and Retrieval
 
-The simulator must be capable of creating or retrieving the required number of simulated users for a scenario.
+The simulator must be capable of retrieving the required number of pre-provisioned simulated users from SQLite. Before assigning accounts, it must verify their availability and validate their actual GridX account statuses through the supported GridX APIs.
 
 Before creating new accounts, it should search for suitable existing accounts that satisfy the scenario requirements.
 

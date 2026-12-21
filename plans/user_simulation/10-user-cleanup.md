@@ -122,13 +122,13 @@ Before attempting deletion, the simulator must consider:
 
 The simulator must not directly delete records from GridX database tables.
 
-All account deletion operations must use supported GridX functionality.
+All GridX account deletion operations must use supported GridX APIs. The simulator must not directly delete GridX database records.
 
 If deletion is unsupported or unsafe, the simulator should retain the account or use another permitted cleanup approach.
 
 ## 8. Internal Record Cleanup
 
-The simulator must also manage records maintained within its own storage.
+The simulator must also manage records maintained within its own SQLite storage.
 
 Internal cleanup may include:
 

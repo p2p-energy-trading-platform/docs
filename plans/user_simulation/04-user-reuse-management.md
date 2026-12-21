@@ -17,7 +17,7 @@ Before creating a new simulated user, the simulator should:
 1. Identify the type of user required by the scenario.
 2. Search for existing simulated users that satisfy the requirement.
 3. Check whether the account belongs to the simulator.
-4. Verify that the GridX account is still valid.
+4. Retrieve and verify the current GridX account status through the supported GridX APIs.
 5. Check whether the account is already assigned to another active execution.
 6. Check whether its current state is suitable for the scenario.
 7. Select an eligible account or create a new one if none is available.

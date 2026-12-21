@@ -28,7 +28,7 @@ The application foundation must support the following capabilities in subsequent
 | 04 | Modular Architecture | Support independent modules for users, scenarios, workflows, and integrations. |
 | 05 | Multi-User Operations | Support operations involving multiple simulated users. |
 | 06 | Workflow Coordination | Coordinate activities between users in the correct sequence. |
-| 07 | External Integration | Support communication with existing GridX services and APIs. |
+| 07 | External Integration | Support communication with existing GridX services and APIs, including authentication and account validation. |
 | 08 | Execution Management | Support starting, monitoring, and terminating simulation execution. |
 | 09 | Result Validation | Provide mechanisms for verifying expected business outcomes. |
 | 10 | Execution Reporting | Support structured execution results and reporting. |
@@ -41,7 +41,7 @@ The application must satisfy the following quality requirements.
 | ID | Requirement | Description |
 |---|---|---|
 | 01 | Maintainability | Keep the codebase easy to understand, modify, and maintain. |
-| 02 | Scalability | Support increasing numbers of simulated users and scenarios. |
+| 02 | Scalability | Support simulation workloads involving approximately 1,000 to 10,000 simulated users. |
 | 03 | Performance | Execute multiple user operations efficiently. |
 | 04 | Concurrency | Support simultaneous operations involving multiple users. |
 | 05 | Reliability | Handle unexpected failures and recover where appropriate. |
@@ -51,4 +51,4 @@ The application must satisfy the following quality requirements.
 | 09 | Observability | Provide sufficient logs, metrics, and execution information. |
 | 10 | Portability | Support execution in the intended development and deployment environments. |
 | 11 | Resource Efficiency | Avoid unnecessary CPU, memory, and network consumption. |
-| 12 | Autonomous Operation | Execute predefined workflows without continuous operator intervention. |
+| 12 | Autonomous Operation | Execute predefined workflows without continuous operator intervention using SQLite and in-memory runtime management where appropriate. |

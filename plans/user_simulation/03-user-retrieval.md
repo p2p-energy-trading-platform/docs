@@ -19,8 +19,6 @@ The retrieval process should support:
 - Finding users assigned to a particular execution.
 - Retrieving the account information required by a scenario.
 
-The simulator should maintain a dedicated storage mechanism for simulated user records.
+The simulator must use SQLite as its persistent storage mechanism for simulated user records, execution assignments, and user activity information.
 
-When a scenario requests a user, the user management module should retrieve the corresponding record, verify its current status, and provide the required information to the requesting module.
-
-Authentication credentials and tokens must be handled separately from ordinary user information and protected appropriately.
+When a scenario requests a user, the user management module should retrieve the corresponding record from SQLite, verify its internal status, and validate the actual GridX account status through the supported GridX APIs before providing the required information.

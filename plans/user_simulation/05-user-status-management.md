@@ -12,7 +12,7 @@ The simulator must maintain an internal management status for every simulated us
 
 These statuses represent the management state maintained by the simulator. They must remain separate from the actual account statuses reported by the GridX platform.
 
-The user management module must consider both statuses when determining whether a simulated account can participate in a scenario.
+The user management module must consider both internal management statuses stored in SQLite and actual account statuses retrieved through GridX APIs when determining whether a simulated account can participate in a scenario.
 
 ## 2. Internal User Statuses
 
@@ -49,6 +49,8 @@ Typical status changes include:
 Status changes must reflect the actual result of the corresponding operation.
 
 The simulator must not mark an account as active before completing the required registration and verification processes.
+
+The User Management module must update internal statuses in SQLite whenever relevant lifecycle events occur. GridX account statuses must be retrieved through supported GridX APIs and must not be directly modified by the simulator. The actual GridX status values and retrieval mechanism must be confirmed by inspecting the existing GridX implementation.
 
 ## 4. Status Transitions
 
@@ -111,7 +113,7 @@ For example:
 
 The simulator must also check the current GridX account status before making an assignment.
 
-An internally active user must not be considered eligible if the corresponding GridX account is suspended, disabled, or otherwise unsuitable for the requested scenario.
+The simulator must also retrieve and validate the current GridX account status through the supported GridX APIs. An internally active user must not be considered eligible if the corresponding GridX account is suspended, disabled, or otherwise unsuitable for the requested scenario.
 
 ## 6. Status Tracking
 
