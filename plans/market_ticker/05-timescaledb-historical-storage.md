@@ -2,336 +2,92 @@
 connie-title: Market Ticker TimescaleDB Historical Storage
 ---
 
+# TimescaleDB, history and publication
 
----
+## Database boundary
 
-connie-title: Market Ticker - TimescaleDB Historical Storage
----
+`gridx-infra/init-scripts/timescaledb/00-config.sql` and `01-init-timescaledb.sql` bootstrap the extension, create the role from `MARKET_TICKER_SERVICE_USER` and give it ownership of `market_data` with search path `market_data, public`. Use that role against `TIMESCALE_DB`. Run ticker-owned Goose migrations there, following `iot-ingestion-dispatch/migrations`. Check an existing volume explicitly since bootstrap runs on database initialization.
 
-# TimescaleDB Historical Storage
+## Proposed candle migration
 
-## 1. Introduction
-
-TimescaleDB is the persistent historical storage layer for the Market Ticker Service.
-
-Redis maintains the latest candle state for real-time updates, while TimescaleDB stores finalized candles for historical queries.
-
-The Market Ticker Service calculates and finalizes candles. TimescaleDB retains those records and supports historical retrieval.
-
-## 2. Storage Responsibilities
-
-| Component | Responsibility |
-|---|---|
-| Redis | Latest mutable candle state and real-time snapshots. |
-| TimescaleDB | Finalized candle history and historical queries. |
-| MinIO | Long-term cold storage for archived candle data. |
-
-The ticker publishes finalized candle events to a dedicated Kafka topic for a separate archival pipeline. Batching and MinIO operations remain outside the real-time aggregation path.
-
-## 3. Historical Persistence Lifecycle
-
-When a candle reaches its finalization boundary, the ticker makes its finalized state available for persistence.
-
-```mermaid
-flowchart TD
-    A[Kafka Executed Trades]
-    B[Market Ticker]
-    C[Candle Aggregation]
-    D[Active Candle]
-    E[Finalization]
-    F[(Redis Latest State)]
-    G[(TimescaleDB)]
-    H[Kafka Finalized Candle Topic]
-    I[Archival Consumer]
-    J[(MinIO)]
-
-    A --> B --> C --> D
-    D -->|Live updates| F
-    D --> E
-    E --> G
-    E --> F
-    E --> H --> I --> J
-```
-
-The logical finalization flow is:
-
-1. Complete the candle according to its ordering and late-trade policy.
-2. Mark it as finalized.
-3. Persist the finalized record in TimescaleDB.
-4. Publish the finalized candle for downstream archival.
-
-The implementation must coordinate database writes, Kafka publication and offset recovery to prevent permanent data loss.
-
-## 4. Historical Candle Data Model
-
-The proposed table is `market_candles`.
+Keep active and closed windows in the same hypertable. One query then returns a consistent chart, including a window that closes during the request. SQL names below map to the [public candle](03-candle-aggregation.md) with `timeframe` exposed as `interval`. Ordering keys remain internal.
 
 ```sql
-CREATE TABLE market_candles (
-    market_id TEXT NOT NULL,
-    interval TEXT NOT NULL,
-    open_time TIMESTAMPTZ NOT NULL,
-    close_time TIMESTAMPTZ NOT NULL,
-    open NUMERIC NOT NULL,
-    high NUMERIC NOT NULL,
-    low NUMERIC NOT NULL,
-    close NUMERIC NOT NULL,
-    volume NUMERIC NOT NULL,
-    trade_count BIGINT NOT NULL,
-    revision BIGINT NOT NULL DEFAULT 1,
-    is_closed BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (market_id, interval, open_time)
+CREATE TABLE market_data.candles (
+    timeframe text NOT NULL CHECK (timeframe IN ('1m','5m','15m','1h','4h','1d')),
+    open_time timestamptz NOT NULL,
+    close_time timestamptz NOT NULL CHECK (close_time > open_time),
+    open_price bigint NOT NULL,
+    high_price bigint NOT NULL,
+    low_price bigint NOT NULL CHECK (low_price > 0),
+    close_price bigint NOT NULL,
+    volume_wh bigint NOT NULL CHECK (volume_wh > 0),
+    trade_count bigint NOT NULL CHECK (trade_count > 0),
+    is_closed boolean NOT NULL DEFAULT false,
+    revision bigint NOT NULL CHECK (revision > 0),
+    first_seconds bigint NOT NULL,
+    first_nanos integer NOT NULL CHECK (first_nanos BETWEEN 0 AND 999999999),
+    first_trade_id uuid NOT NULL,
+    last_seconds bigint NOT NULL,
+    last_nanos integer NOT NULL CHECK (last_nanos BETWEEN 0 AND 999999999),
+    last_trade_id uuid NOT NULL,
+    PRIMARY KEY (timeframe, open_time),
+    CHECK (open_price BETWEEN low_price AND high_price),
+    CHECK (close_price BETWEEN low_price AND high_price)
 );
+
+SELECT create_hypertable('market_data.candles', 'open_time');
+
+CREATE INDEX candles_due ON market_data.candles (close_time)
+    WHERE NOT is_closed;
 ```
 
-This is a proposed schema and must be aligned with existing GridX database conventions and the shared candle contract.
+The primary key includes the partition time and supports range scans for one interval. Derive both bounds in the domain code. Keep separate seconds and nanos for the first and last trade. Converting those timestamps to PostgreSQL microseconds before comparison could reverse the open or close on replay.
 
-| Field | Purpose |
+## Supporting tables
+
+Use ordinary PostgreSQL tables in the same schema and transaction. Global trade uniqueness must work across time windows.
+
+| Proposed table | Key and minimum state |
 |---|---|
-| `market_id`, `interval` | Identify the market and timeframe. |
-| `open_time`, `close_time` | Define the candle's UTC time boundaries. |
-| `open`, `high`, `low`, `close` | Store OHLC prices. |
-| `volume`, `trade_count` | Store executed quantity and trade count. |
-| `revision` | Identify the candle version. |
-| `is_closed` | Indicate finalization status. |
-| `created_at`, `updated_at` | Track record creation and modification. |
+| `processed_trades` | `trade_id` primary key. Keep normalized immutable fill fields excluding `event_id` for replay comparison, plus source coordinates. |
+| `processed_events` | `event_id` primary key mapped to `trade_id`. Multiple event IDs can describe one trade. |
+| `trade_quarantine` | Unique `(topic, partition_id, record_offset)`, reason, stage, source bytes, received time and resolution status. Restrict access and define expiry. |
+| `live_pending` | Primary key `(timeframe, open_time)`, newest requested revision, pending time and retry state. |
+| `candle_outbox` | Unique `(timeframe, open_time, revision)`, immutable closed snapshot, attempt count, next attempt and published timestamp. Index unsent work. |
 
-Prices and volumes should use numeric precision compatible with matching-engine trading rules.
+Keep the proposed `delivery_slot_start` nullable on `processed_trades` only. The initial candle schema and indexes stay unchanged. If a replay adds a verified slot to an otherwise identical legacy fill, fill in the missing metadata without changing volume, count or revision. Preserve a known slot when replaying an older message. Quarantine conflicting known slots for the same trade ID.
 
-### 4.1 Candle Identity and Boundaries
+## Write transaction
 
-The logical candle identity is:
+1. Claim trade and event identities with unique constraints. Compare conflicts against the stored values. A conflict requiring quarantine must leave no new accepted identity or partial candle changes. Roll back the attempted writes before recording the quarantine outcome.
+2. Create missing windows with conflict-safe inserts. For existing rows, lock before reading and updating. Process `1m` through `1d` in increasing duration to keep lock ordering consistent across writers. Recheck `is_closed` under the lock.
+3. Update ordering keys, OHLCV, count and revision according to [aggregation](03-candle-aggregation.md). Upsert pending live work for each changed window. For a correction to a closed row, insert its new outbox revision as well.
+4. Commit all windows and identities together. Retry an aborted transaction as a unit. Redis calls and Kafka sends occur outside these locks.
 
-```text
-market_id + interval + open_time
-```
+The periodic close worker uses the same row locks. Only the worker that changes an open row to closed writes its close revision and pending work. A concurrent fill therefore either contributes to the close or creates a subsequent correction.
 
-Candle windows use UTC and half-open intervals:
+## History query
 
-```text
-[start_time, end_time)
-```
-
-For example, a 5-minute candle starting at 10:15 includes trades before 10:20, but a trade exactly at 10:20 belongs to the next candle.
-
-The database and API must use one consistent `close_time` convention, preferably the exclusive end boundary.
-
-## 5. Hypertable and Indexing Design
-
-TimescaleDB hypertables partition time-series records into time-based chunks.
-
-The proposed time dimension is `open_time`:
+The proposed `ListCandles` request specifies an interval, optional inclusive `from`, exclusive `to` and page size. Filter by window start. Allow an omitted lower bound for initial chart load. For an omitted upper bound, use the end of the current window to include an execution exactly at its start. Reject invalid ranges. Fetch one extra row to decide whether an older page exists.
 
 ```sql
-SELECT create_hypertable(
-    'market_candles',
-    'open_time',
-    if_not_exists => TRUE
-);
+SELECT open_time, close_time, open_price, high_price, low_price, close_price,
+       volume_wh, trade_count, is_closed, revision
+FROM market_data.candles
+WHERE timeframe = $1
+  AND ($2::timestamptz IS NULL OR open_time >= $2)
+  AND ($3::timestamptz IS NULL OR open_time < $3)
+ORDER BY open_time DESC
+LIMIT $4;
 ```
 
-The exact function signature and configuration must be verified against the deployed TimescaleDB version.
+Bind `$4` to the validated limit plus one. Remove the extra row, reverse the page to ascending order and return `nextTo` equal to the oldest returned start only if more data exists. A client keeps the same lower bound and requests `to=nextTo`. An empty result is a successful empty list.
 
-The proposed lookup index is:
+## Closed candles and cold storage
 
-```sql
-CREATE INDEX idx_market_candles_lookup
-ON market_candles (
-    market_id,
-    interval,
-    open_time DESC
-);
-```
+The relay reads immutable outbox snapshots and publishes to the proposed `market-candles` topic from the [pipeline diagram](../data_pipelines/diagram_overview.md). Use a stable UTF-8 key such as `5m/1797761700` for the interval and start second. Propose a binary `gridx.market.v1.Candle` value shared with the [query contract](06-api-gateway-websocket-fanout.md), including `is_closed=true`. Confirm the sink can decode it before provisioning.
 
-This supports market/timeframe filtering and historical time-range queries.
+Mark sent only after broker acknowledgement. A replay can duplicate a version or deliver a correction before an earlier close. The sink deduplicates by window and revision and selects the highest revision per window for history. A separate process owns batching, object uploads, manifests and verification in MinIO.
 
-The primary key includes the time partitioning column, helping enforce candle identity. Final uniqueness constraints must be validated against the deployed hypertable configuration.
-
-## 6. Idempotent Historical Persistence
-
-Kafka redelivery, service restarts and database retries can cause the same candle to be written more than once.
-
-The persistence operation must therefore be idempotent, using:
-
-```text
-(market_id, interval, open_time)
-```
-
-as the logical conflict key.
-
-An illustrative upsert is:
-
-```sql
-INSERT INTO market_candles (
-    market_id, interval, open_time, close_time,
-    open, high, low, close, volume,
-    trade_count, revision, is_closed
-)
-VALUES ($1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12)
-ON CONFLICT (market_id, interval, open_time)
-DO UPDATE SET
-    close_time = EXCLUDED.close_time,
-    open = EXCLUDED.open,
-    high = EXCLUDED.high,
-    low = EXCLUDED.low,
-    close = EXCLUDED.close,
-    volume = EXCLUDED.volume,
-    trade_count = EXCLUDED.trade_count,
-    revision = EXCLUDED.revision,
-    is_closed = EXCLUDED.is_closed,
-    updated_at = NOW()
-WHERE market_candles.revision < EXCLUDED.revision;
-```
-
-Revision comparison prevents older states from overwriting newer records. Finalized candle corrections must follow the agreed late-trade policy and use a higher revision.
-
-The SQL is illustrative and must be validated against the actual schema and TimescaleDB constraints.
-
-## 7. Write Strategy and Recovery
-
-Historical persistence should not block real-time aggregation or WebSocket distribution.
-
-The implementation should consider:
-
-- Asynchronous writes and bounded queues.
-- Connection pooling and batching.
-- Retry with bounded backoff.
-- Idempotent upserts.
-- Persistence latency and failure monitoring.
-
-If a database write fails, the ticker must retain enough recoverable state to retry it. Kafka offsets must not advance in a way that permanently skips unpersisted data.
-
-Possible recovery mechanisms include replaying uncommitted Kafka events, persisting recoverable candle state, and using idempotent database writes. A transactional outbox or equivalent mechanism may be needed when coordinating database persistence with Kafka publication.
-
-A Redis update alone does not prove that historical persistence succeeded. Database writes and Kafka publication must not be assumed to form one atomic operation.
-
-## 8. Historical Query Interface
-
-A proposed endpoint is:
-
-```http
-GET /api/market/candles
-```
-
-Example parameters:
-
-```text
-market_id=BTC-USD
-interval=5m
-start_time=2026-12-20T10:00:00Z
-end_time=2026-12-20T12:00:00Z
-limit=500
-```
-
-The API should validate the market, timeframe, time range and result limit, then return candles in chronological order.
-
-Example query:
-
-```sql
-SELECT *
-FROM market_candles
-WHERE market_id = $1
-  AND interval = $2
-  AND open_time >= $3
-  AND open_time < $4
-ORDER BY open_time ASC
-LIMIT $5;
-```
-
-The actual route and response format must follow existing API Gateway conventions.
-
-## 9. Historical and Real-Time Integration
-
-Historical and live candles are delivered through separate paths:
-
-```text
-Historical:
-Frontend -> REST API -> TimescaleDB
-
-Real-time:
-Market Ticker -> Redis Pub/Sub -> API Gateway -> WebSocket
-```
-
-The frontend combines both using candle identity:
-
-```text
-market_id + interval + open_time
-```
-
-A live update for an existing historical candle should update that candle rather than create a duplicate. Revision comparison prevents stale updates from replacing newer state.
-
-The API Gateway must also apply the snapshot/live-update synchronization described in the Redis document.
-
-## 10. Retention and Cold Storage
-
-TimescaleDB retains historical data required for normal application queries. Older records may eventually be archived in MinIO.
-
-The proposed archival flow is:
-
-```text
-Market Ticker
-    -> Kafka finalized-candle topic
-    -> Separate archival consumer or sink
-    -> Batch and serialize records
-    -> MinIO
-```
-
-Before deleting older TimescaleDB records, verify that archival completed successfully, the archived data is readable, and the retention requirements are satisfied.
-
-Retention periods, chunk policies and archival schedules must be determined from actual storage and business requirements.
-
-## 11. Security and Observability
-
-Use a dedicated database role with only the permissions required by the application.
-
-- Keep credentials in environment-based configuration.
-- Restrict database network access.
-- Use TLS where required.
-- Apply query limits and avoid direct frontend database access.
-
-Monitor:
-
-| Metric | Purpose |
-|---|---|
-| Database connections | Availability and pool usage. |
-| Insert/upsert rate | Persistence throughput. |
-| Write latency and failures | Persistence health. |
-| Retry count | Repeated database failures. |
-| Historical query latency | Retrieval performance. |
-| Storage and chunk growth | Capacity planning. |
-| Archive success/failure | Cold-storage reliability. |
-
-Logs should include market, timeframe, candle identity and operation context without exposing credentials.
-
-## 12. Testing Strategy
-
-Validate the implementation with:
-
-- **Schema:** Table creation, hypertable conversion, constraints, indexes and version compatibility.
-- **Persistence:** Inserts, duplicate writes, higher revisions, stale revisions and finalized corrections.
-- **Queries:** Market/timeframe filtering, UTC boundaries, ordering, limits and representative query performance.
-- **Recovery:** Database outages, retries, Kafka redelivery, service restarts and offset handling.
-- **Integration:** Historical API retrieval, frontend historical/live merging and independent MinIO archival.
-
-## 13. Implementation Contract Checklist
-
-- [ ] Final candle schema, numeric precision and timestamp conventions.
-- [ ] Candle identity, revision and finalization rules.
-- [ ] Late-trade correction policy.
-- [ ] TimescaleDB version, hypertable and index configuration.
-- [ ] Idempotent write and retry strategy.
-- [ ] Kafka offset and persistence coordination.
-- [ ] Historical API route and response contract.
-- [ ] Retention and MinIO archival policy.
-- [ ] Database access controls and monitoring.
-
-## 14. Summary
-
-TimescaleDB stores finalized candle history and supports historical market-data queries.
-
-Redis provides the latest mutable candle state, TimescaleDB retains finalized records, Kafka supports durable event processing and archival, and MinIO provides long-term cold storage.
-
-The Market Ticker remains responsible for aggregation and finalization. Idempotent persistence, revision handling, recovery coordination and explicit retention policies maintain historical data consistency.
+Do not expire history, drop deduplication state or compress still-mutable chunks until [recovery and retention](08-recovery-and-failure-handling.md) have been tested. Archived candles alone cannot reconstruct trade identities.

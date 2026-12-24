@@ -2,284 +2,73 @@
 connie-title: Market Ticker Testing and Observability
 ---
 
+# Testing and observability
 
-# Testing and Observability
+These are acceptance tests for the proposed service. Run them in isolated infrastructure with test topics, credentials and consumer groups. A passing fixture test does not establish compatibility with the current engine checkout.
 
-## 1. Introduction
+## Reproducible fixture
 
-The Market Ticker processes executed trades, aggregates candles, stores market state, persists historical data and distributes real-time updates.
+Save [the protobuf text record](02-kafka-trade-consumption.md) as `trade.textproto` in a temporary directory for T1. From that directory, set `PROTO_ROOT` to the absolute path to `gridx-workspace/protobuf/proto`. The example assumes the standard protobuf includes are under `/usr/include`.
 
-Testing must validate the complete pipeline rather than candle aggregation alone.
-
-This document defines the testing and observability requirements needed to verify correctness, performance, reliability and recovery.
-
-## 2. Testing Objectives
-
-Testing must verify:
-
-- **Candle correctness:** Accurate OHLCV values, trade counts, boundaries and revisions.
-- **Data consistency:** Consistent candle state across Redis, TimescaleDB, Kafka and MinIO.
-- **Real-time delivery:** Correct WebSocket updates for subscribed clients.
-- **Failure recovery:** Safe recovery from component interruptions and restarts.
-- **Performance:** Stable processing under expected and peak workloads.
-- **Scalability:** Bounded resource usage as markets and connected clients increase.
-
-## 3. Testing Architecture
-
-Testing should follow the production component boundaries.
-
-```mermaid
-flowchart TD
-    A[Executed Trade Events] --> B[Kafka]
-    B --> C[Market Ticker]
-    C --> D[Aggregation Tests]
-    C --> E[Redis Tests]
-    C --> F[TimescaleDB Tests]
-    C --> G[Finalized Candle Kafka]
-    E --> H[API Gateway]
-    H --> I[WebSocket Tests]
-    G --> J[Cold Storage Sink]
-    J --> K[MinIO Tests]
-    D --> L[End-to-End Validation]
-    I --> L
-    F --> L
-    K --> L
+```bash
+protoc -I "$PROTO_ROOT" -I /usr/include --encode=gridx.trade.v1.TradeExecuted \
+  gridx/trade/v1/trade_events.proto < trade.textproto > trade.bin
 ```
 
-Use isolated unit and component tests alongside integration and end-to-end tests.
+During this review, the serialized fixture passed the order and notification decoders in isolation. It does not reference actual orders, so a settlement integration test needs matching seeded orders and reservations.
 
-## 4. Unit Testing
+In Go tests, use the generated `tradev1.TradeExecuted` and `proto.Marshal` as in `order-service/internal/worker/state_consumer_test.go`. Give T2, T3 and the correction distinct event and trade UUIDs. Use [the worked execution times and amounts](03-candle-aggregation.md). Control the clock, poll progress and finalizer so timing is repeatable.
 
-Unit tests should validate individual processing rules without requiring the complete infrastructure.
-
-### 4.1 Trade validation and deduplication
-
-Test:
-
-- Valid and malformed trade events.
-- Missing identifiers and timestamps.
-- Invalid prices and quantities.
-- Unsupported event versions.
-- Duplicate event delivery.
-- Distinct trades with identical timestamps.
-- Deduplication across service restarts.
-
-### 4.2 Candle aggregation
-
-Verify OHLCV calculations using deterministic input data.
-
-Example:
-
-| Trade | Price | Quantity |
-|---|---:|---:|
-| T1 | 100 | 5 |
-| T2 | 105 | 3 |
-| T3 | 98 | 4 |
-| T4 | 103 | 2 |
-
-Expected: Open 100, High 105, Low 98, Close 103, Volume 14, Trade count 4.
-
-Also test single-trade candles, repeated prices, out-of-order events, late trades, finalization and corrections.
-
-### 4.3 Boundaries and revisions
-
-Test UTC candle boundaries using half-open windows `[open_time, end_time)`.
-
-Cover fixed-duration and calendar intervals, including day, week, month and leap-year transitions.
-
-Verify that older revisions cannot overwrite newer state and that accepted corrections propagate consistently.
-
-## 5. Component and Integration Testing
-
-| Component | Important validation |
+| Operation | Expected five-minute row starting 10:15 UTC |
 |---|---|
-| Kafka | Topic configuration, event decoding, partition ordering, offsets, rebalancing and invalid-event handling |
-| Redis | Latest-state writes, Pub/Sub delivery, key/channel naming, stale revisions and reconnection |
-| TimescaleDB | Inserts, idempotent upserts, revision handling, historical queries and retry behaviour |
-| API Gateway | Authentication, subscriptions, unsubscriptions, reference counting and snapshot synchronization |
-| Cold-storage sink | Kafka consumption, MinIO uploads, retries, replay and archive verification |
+| Deliver T2, T1, T3 on different partitions | OHLC 4600 / 4800 / 4500 / 4500, 3700 Wh, count 3, open revision 3 |
+| Resend T2 with another event UUID | Identical row. Still three processed trades. |
+| Send a new execution exactly at 10:20 | Previous values unchanged. Separate 10:20 window. |
+| Advance beyond grace with one partition behind | No premature close or archival send. |
+| Catch up and run the finalizer twice | One closed revision 4 and one outbox entry for it. |
+| Deliver the 10:17 correction | High 4900, volume 4000 Wh, count 4, closed revision 5. Both close versions recoverable. |
 
-Integration tests should use representative event schemas and infrastructure versions compatible with the intended deployment.
+## Delivery slot compatibility
 
-## 6. End-to-End Testing
+With the updated schema, encode T1 with and without the [additional fixture line](02-kafka-trade-consumption.md). Verify both versions decode in the existing consumers. Replay them in both orders through the ticker and expect one fill, one contribution per interval and the same known slot. A second distinct trade for another delivery slot in the same five minutes must update the same platform-wide candle.
 
-### 6.1 Trade-to-client flow
+For the initial release, verify that changing the order form's slot leaves the chart request and subscription unchanged. When option 2 is implemented, test that a selected slot excludes other slots and legacy fills with unknown delivery times. Switching back to all slots must restore the full series.
 
-Verify the complete workflow:
+## Test matrix
 
-1. Produce an executed trade.
-2. Publish it to Kafka.
-3. Confirm ticker consumption and candle aggregation.
-4. Verify the latest candle in Redis.
-5. Verify Redis Pub/Sub publication.
-6. Confirm API Gateway receipt and WebSocket delivery.
-7. Finalize the candle.
-8. Verify TimescaleDB persistence.
-9. Verify finalized-candle Kafka publication.
-10. Confirm MinIO archival.
-
-### 6.2 Historical and live data
-
-Verify that the frontend can retrieve historical candles through REST and receive the latest snapshot and subsequent updates through WebSocket.
-
-### 6.3 Multi-market and multi-interval
-
-Test concurrent markets and intervals. Confirm that trades update the correct candles and that Redis keys, channels and WebSocket subscriptions do not leak data between markets.
-
-## 7. Failure and Recovery Testing
-
-Validate the recovery scenarios defined in `08-recovery-and-failure-handling.md`.
-
-| Scenario | Expected result |
+| Layer | Cases that must pass |
 |---|---|
-| Ticker crash | Resume from a safe checkpoint or Kafka position |
-| Duplicate trades | No double-counting |
-| Redis outage | Reconstruct latest state and restore subscriptions |
-| TimescaleDB outage | Retry pending writes idempotently |
-| Gateway restart | Clients reconnect and retrieve snapshots |
-| Sink interruption | Resume archival from a recoverable position |
-| Slow client | Bounded queue without affecting other clients |
+| Domain | All six boundaries, UTC midnight, gaps, same timestamps with different UUIDs, sub-microsecond ordering, reverse delivery, checked overflow. Shuffle inputs and compare OHLCV to a sorted reference. |
+| Decoder | Malformed bytes, empty or nil UUIDs, same user, repeated order, invalid Timestamp, 0 or 150 Wh, invalid price, negative fee, zero fee and different grids. Never add fees to OHLC. |
+| Database | Apply Goose migrations as the ticker role on TimescaleDB. Race duplicate inserts, conflicting IDs and concurrent fills against close. Inject failure after the first window and verify rollback of every window and identity. Test range boundaries and paging without overlap. |
+| Kafka | Separate groups each see a fill. Aborted transactions contribute nothing. Control markers advance offsets. Retry failed quarantine writes and offset commits. Rebalance mid-write and exercise an idle partition. |
+| Redis | Rebuild from a cold start, trim both cache structures, publish a correction for an evicted window, retry a stale write, interrupt publication, then recover without another fill. |
+| Gateway | Validate ticket use, allowed topics, invalid payloads, first and last subscriber hooks, Redis reconnect, two replicas, slow-client isolation, safe integer mapping and REST deadline errors. |
+| Web | Replace generated data, convert seconds and units once, swap timeframes during a fetch, merge revision 5 ahead of REST revision 4, reconnect and show gaps honestly. |
+| Archive | Fail between send and acknowledgement tracking, replay duplicate versions, upload corrections out of order and reconcile archived rows against TimescaleDB. |
+| Disaster recovery | Restore a backup behind the group, test retention loss and prove a partial first window cannot appear as complete. |
 
-Verify recovered data, not just whether services successfully restart.
+## End-to-end check
 
-## 8. Performance and Load Testing
+1. Start an isolated Kafka, Redis and TimescaleDB with the GridX bootstrap. Migrate and start the ticker, gateway and web client. Authenticate using the existing ticket flow.
+2. Subscribe two browsers to five minutes and one to fifteen minutes. Publish the fixture sequence. Compare REST, both timeframes, cached snapshots and visible chart values with the reference. Verify no user, grid, order or trade identifiers appear in client messages.
+3. Restart ticker between database commit and offset acknowledgement. Interrupt Redis during close. Reconnect the browsers and verify exact recovery using the [failure matrix](08-recovery-and-failure-handling.md).
+4. Enable the sink and compare the latest archived revision with the closed database row. Repeat with real matched test orders once the engine passes the [producer gate](02-kafka-trade-consumption.md). Check that order and notification continue to receive the same fill independently.
 
-Performance tests should establish sustainable operating limits.
+Use colocated Go unit tests and billing-style `test/integration` tests with disposable dependencies. Run formatting, `go vet ./...` and `go test -race ./...` in the future service CI. Include integration tests in a Docker-capable job. Exercise gateway and web changes in their own test suites.
 
-| Area | Measurements |
+## Signals and diagnosis
+
+Reuse `slog` JSON logs and `gridx-infra/monitoring` Prometheus and Grafana. Add a ticker scrape target and dashboards. The names below are proposed except for the gateway metrics already declared in `api-gateway/src/observability/metrics.ts`.
+
+| Signal | What to investigate |
 |---|---|
-| Trade ingestion | Events/sec, consumer lag, processing latency |
-| Aggregation | Candle update duration, active state count, memory usage |
-| Redis | Write latency, publication rate, reconnect time |
-| TimescaleDB | Insert throughput, query latency, connection usage |
-| WebSocket | Concurrent connections, delivery latency, queue depth |
-| Cold storage | Sink throughput, upload latency, archive backlog |
+| `ticker_trades_total{result}`, `ticker_offset_errors_total` and consumer lag by partition | Spike in invalid records after a producer change, stalled commits, uneven assignment or storage contention |
+| `ticker_transaction_seconds` and `ticker_close_delay_seconds{interval}` | Time waiting for shared rows, a stuck partition or a delayed finalizer |
+| `ticker_live_pending_oldest_seconds`, `ticker_outbox_oldest_seconds` and pending counts | Distinguish Redis delay from publication failure. Compare archive consumer lag separately. |
+| `ticker_corrections_total{interval}` and `ticker_history_seconds` | Tune grace from observed lateness and profile range queries. |
+| `gateway_ws_connections`, `gateway_ws_subscriptions`, `gateway_ws_closes_total{code}` | Fanout pressure or reconnect storms. Split slow clients from invalid frames in diagnostics. |
 
-Test baseline, peak, burst and sustained workloads. Include degraded dependency scenarios and deliberately slow WebSocket clients.
+Log stage, source coordinates, result, interval and revision when applicable. Keep labels bounded. Never log tickets, credentials, party identifiers or raw payloads. Alert on new identity conflicts, stalled offsets with pending records, overdue closes, recovery windows at risk and sustained publication errors. An idle market alone is healthy.
 
-## 9. Latency Measurement
-
-Measure latency across the complete pipeline:
-
-```mermaid
-flowchart LR
-    A[Trade Executed] --> B[Kafka]
-    B --> C[Ticker]
-    C --> D[Aggregation]
-    D --> E[Redis]
-    E --> F[Gateway]
-    F --> G[WebSocket]
-    G --> H[Frontend]
-```
-
-Track trade publication, consumer, aggregation, Redis, gateway and WebSocket delivery durations.
-
-Distinguish execution timestamps from processing timestamps. Use synchronized clocks for cross-service measurements and monotonic clocks for local duration measurements where appropriate.
-
-Measure p50, p90, p95 and p99 rather than relying only on average latency.
-
-## 10. Observability
-
-Observability should cover three areas:
-
-**Metrics:** Numerical information about throughput, latency, errors and resource usage.
-
-**Logs:** Structured records containing service, environment, timestamp, log level, market, interval, Kafka topic/partition/offset and error details where relevant.
-
-**Tracing:** Trace context across event production, Kafka consumption, aggregation, Redis, gateway processing and delivery where supported.
-
-Avoid logging credentials, tokens or unnecessary sensitive payloads. Use sampling where high-volume tracing would create excessive overhead.
-
-## 11. Prometheus Metrics
-
-Prometheus should collect application and infrastructure metrics. The following application metric names are illustrative.
-
-| Area | Example metrics |
-|---|---|
-| Trade processing | `trades_consumed_total`, `trades_processed_total`, `duplicate_trades_total`, `trade_processing_duration_seconds` |
-| Aggregation | `candles_created_total`, `candles_finalized_total`, `active_candles`, `candle_aggregation_duration_seconds` |
-| Redis | `redis_write_failures_total`, `redis_publish_failures_total`, `redis_operation_duration_seconds` |
-| Persistence | `candle_persistence_failures_total`, `pending_candles`, `candle_persistence_duration_seconds` |
-| Gateway | `websocket_connections`, `websocket_messages_sent_total`, `redis_subscriptions`, `client_queue_depth` |
-| Cold storage | Consumer lag, upload failures and archive backlog |
-
-Use consistent units and bounded labels such as service, environment, operation and interval. Avoid unbounded labels such as trade IDs, user IDs and connection IDs.
-
-## 12. Grafana Dashboards and Alerting
-
-Grafana should provide focused dashboards for operational investigation.
-
-| Dashboard | Suggested panels |
-|---|---|
-| Market Ticker Overview | Trade rate, consumer lag, aggregation latency, active candles, errors |
-| Redis and Storage | Redis health, write latency, persistence failures, pending backlog |
-| API Gateway | WebSocket connections, message rate, queue depth, write failures |
-| Cold Storage | Consumer lag, upload failures, archive latency and backlog |
-
-Configure warning and critical alerts for:
-
-- Sustained Kafka consumer lag.
-- Ticker processing interruptions or repeated restarts.
-- Redis connectivity failures.
-- Growing TimescaleDB persistence backlog.
-- Finalized-candle publication failures.
-- Cold-storage delays.
-- Excessive WebSocket failures.
-- Invalid or outdated recovery checkpoints.
-
-Thresholds should be based on measured workloads. Each alert should identify severity, affected service and investigation steps.
-
-## 13. Test Data and CI
-
-Use deterministic trade datasets containing multiple markets, intervals, prices, quantities, boundary timestamps, duplicates, delayed events and invalid payloads.
-
-Keep development, CI, integration, performance and production configurations separate. Use isolated topics, consumer groups and database state for tests.
-
-Pull request checks should include:
-
-- Unit tests and build validation.
-- Formatting, linting and static analysis.
-- Relevant integration tests.
-- Dependency vulnerability checks.
-
-Run larger performance and failure-recovery tests separately where appropriate. Compare throughput, latency and resource usage after significant changes.
-
-## 14. Operational Investigation
-
-When an alert occurs, investigate the pipeline in order:
-
-1. Check ticker health and Kafka consumer lag.
-2. Inspect trade validation and aggregation errors.
-3. Check Redis connectivity and latency.
-4. Inspect TimescaleDB failures and pending writes.
-5. Check finalized-candle publication and sink lag.
-6. Inspect gateway subscriptions and WebSocket delivery.
-7. Compare latency across affected stages.
-8. Verify recovery and confirm that backlogs have cleared.
-
-## 15. Implementation Checklist
-
-- [ ] Test trade validation, deduplication and OHLCV calculations.
-- [ ] Test UTC boundaries, ordering and candle revisions.
-- [ ] Validate Kafka, Redis and TimescaleDB integrations.
-- [ ] Test gateway subscriptions and WebSocket delivery.
-- [ ] Validate finalized-candle publication and MinIO archival.
-- [ ] Run end-to-end and multi-market tests.
-- [ ] Perform failure-recovery and slow-client tests.
-- [ ] Measure throughput and latency under load.
-- [ ] Expose application metrics for Prometheus.
-- [ ] Create Grafana operational dashboards.
-- [ ] Implement structured logging and tracing where appropriate.
-- [ ] Configure warning and critical alerts.
-- [ ] Automate relevant checks through CI.
-- [ ] Document operational investigation procedures.
-
-## 16. Summary
-
-Testing and observability must validate the Market Ticker as a complete distributed system.
-
-The implementation must demonstrate correct candle calculations, reliable component integration, recoverable processing, consistent historical persistence and real-time delivery.
-
-Prometheus, Grafana, structured logs and distributed tracing should make failures and bottlenecks visible.
-
-The system should be validated under normal workloads, peak traffic and component failures before production deployment.
+Load-test bursts into the **same** current windows while clients reconnect and page history. Record trades per second, p50/p95/p99 commit and browser delivery latency, database lock wait, memory, lag and time to drain after a fault. Measure execution-to-arrival separately from processing latency so backfills do not distort live results. Use the results to set thresholds and recovery targets.

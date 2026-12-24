@@ -2,294 +2,62 @@
 connie-title: Market Ticker Architecture and Data Flow
 ---
 
+# Architecture and data flow
 
----
+## Repository baseline
 
-connie-title: Market Ticker - Architecture and Data Flow
----
+Repository names refer to the `gridx-workspace/` directory. Paths in the evidence column are relative to the named repository. The review covers these local revisions. Verify deployed configuration separately.
 
-# Market Ticker - Architecture and Data Flow
+| Repository and revision | Evidence | Consequence |
+|---|---|---|
+| `protobuf` (`1ca82db`), `go-sdk` (`252e7aa`) | `proto/gridx/trade/v1/trade_events.proto` and generated `gen/gridx/trade/v1/trade_events.pb.go`, release 2.5.1 | Use the generated fill message. No candle or market query contract exists yet. |
+| `order-service` (`ffb41eb`) | `internal/messaging/kafka/{order_accepted,trade_executed}.go`, `internal/worker/state_consumer.go` and `internal/store/postgres/trades.go` | Orders carry a delivery slot. Order consumes fills as well as order updates, checks them against both orders and queues settlements. This supersedes the older [order Kafka plan](../order_service/05-kafka-contracts-and-outbox.md) for consumption. |
+| `billing-wallet-service` (`7dbb7f3`) | `internal/domain/{money,settlement}.go` and `internal/store/postgres/outbox_repo.go` | Billing owns money movement. Its `billing.trade.settled` outbox entry describes a later step. Counting that too would double count fills. |
+| `notification-service` (`a0b7b00`) | `src/config/schema.ts` and `src/consumer/decoders.ts` | Notifications independently decode `trade.executed`. Keep their offsets separate. |
+| `gridx-infra` (`e3a3ecd`), `iot-ingestion-dispatch` (`454f8f8`) | Timescale bootstrap, Compose and IoT migrations | Reuse the service role and schema, the IoT Timescale connection pattern and the shared broker and cache. |
+| `api-gateway` (`364d4b2`) | `src/websocket/{topics,subscriptions}.ts` and `src/features/iot/live.ts` | Extend the existing Fastify topic provider and gRPC client wiring. Market routes are absent. |
+| `frontend-web` (`d37c788`) | `src/hooks/useTrade.ts`, `src/data/trade.ts` and `src/lib/realtime/client.ts` | The terminal generates candles locally. Its timeframe controls and reconnect flow are useful integration targets. |
 
-## 1. Introduction
+The matching engine checkout (`505ac58`) predates the current trade contract. [Producer checks](02-kafka-trade-consumption.md) describe the gaps. Mobile still generates candles in `frontend-mobile/src/features/trade/hooks.ts`. Verify it separately after the API is stable. Neither checkout defines the wire format.
 
-The Market Ticker Service transforms successfully executed energy trades into time-based OHLCV (Open, High, Low, Close, Volume) candles.
-
-It consumes executed-trade events from Apache Kafka, aggregates candle data, maintains the latest candle state in Redis and persists finalized candles in TimescaleDB.
-
-Live updates are distributed to frontend clients through Redis Pub/Sub and the API Gateway's WebSocket connections. Finalized candle events are also published to Kafka for independent cold-storage ingestion into MinIO.
-
-The architecture separates trade processing, candle aggregation, storage, client delivery and archival operations into independent responsibilities.
-
-## 2. Architectural Objectives
-
-The architecture aims to provide:
-
-- **Reliable processing:** Process executed trades from a durable Kafka event stream while preventing duplicate trade processing.
-- **Low-latency access:** Use Redis for retrieving and distributing the latest candle state.
-- **Historical availability:** Persist finalized candles in TimescaleDB for historical chart queries.
-- **Independent client delivery:** Keep WebSocket connection management and frontend delivery within the API Gateway.
-- **Slow-client isolation:** Use bounded outbound queues and latest-state coalescing to prevent slow clients from affecting other connections.
-- **Independent archival:** Publish finalized candles to Kafka so a separate component can handle batching and MinIO uploads.
-
-## 3. System Architecture
-
-The Market Ticker Service sits between the Matching Engine's executed-trade stream and the platform's market-data consumers.
-
-### 3.1 Architecture Diagram
-
-```mermaid
-flowchart TB
-
-    subgraph Trading["Trading Domain"]
-        OM["Order Management Service"]
-        ME["Matching Engine"]
-    end
-
-    subgraph Events["Event Platform"]
-        KT[("Kafka: Executed Trades")]
-        KC[("Kafka: Finalized Candles")]
-    end
-
-    MT["Market Ticker Service"]
-
-    subgraph Storage["Storage"]
-        R[("Redis")]
-        TS[("TimescaleDB")]
-        M[("MinIO")]
-    end
-
-    subgraph Delivery["Client Delivery"]
-        AG["API Gateway"]
-        FE["Frontend Clients"]
-    end
-
-    SINK["Cold-Storage Ingestion"]
-
-    OM --> ME
-    ME --> KT
-    KT --> MT
-
-    MT --> R
-    MT --> TS
-    MT --> KC
-
-    R --> AG
-    AG --> FE
-
-    KC --> SINK
-    SINK --> M
-```
-
-### 3.2 Component Responsibilities
-
-| Component | Responsibility |
-|---|---|
-| Order Management Service | Manages buy and sell orders. |
-| Matching Engine | Matches orders, executes trades and produces executed-trade events. |
-| Kafka | Transports executed trades and finalized candle events. |
-| Market Ticker Service | Validates trades, aggregates OHLCV candles and manages candle updates. |
-| Redis | Stores the latest mutable candle state and distributes live update notifications. |
-| TimescaleDB | Stores finalized candles for historical queries. |
-| Cold-storage ingestion | Consumes finalized candle events, batches records and writes objects to MinIO. |
-| API Gateway | Manages WebSocket connections, subscriptions and live client delivery. |
-| Frontend | Displays live and historical market data. |
-| MinIO | Stores long-term candle datasets. |
-
-The Market Ticker Service does not execute trades, manage frontend connections or directly upload files to MinIO.
-
-## 4. End-to-End Data Flow
-
-### 4.1 Trade Execution
-
-The Matching Engine executes a trade and publishes an event to the designated Kafka executed-trade topic.
-
-The event must contain the information required for candle aggregation, including:
-
-- Unique trade identifier.
-- Market identifier.
-- Execution price.
-- Executed energy quantity.
-- Execution timestamp.
-
-### 4.2 Trade Consumption and Aggregation
-
-The Market Ticker Service consumes the event and:
-
-1. Validates the event.
-2. Checks for duplicate trade identifiers.
-3. Determines the applicable market and candle timeframe.
-4. Updates the corresponding OHLCV candle.
-5. Maintains the latest candle revision.
-
-Kafka partitioning by market provides ordering within each market's partition. The execution timestamp, rather than Kafka arrival time, determines the candle window.
-
-### 4.3 Latest State and Live Distribution
-
-The service writes the updated candle state to Redis and publishes a live update through the corresponding Redis Pub/Sub channel.
-
-API Gateway instances subscribed to that channel receive the update and forward it to their relevant local WebSocket clients.
-
-Redis keys provide retrievable latest state, while Pub/Sub provides transient notifications. Pub/Sub messages are not a durable history.
-
-### 4.4 Finalization and Persistence
-
-When a candle's time window ends, the service finalizes the candle.
-
-The finalized record is:
-
-- Persisted in TimescaleDB for historical queries.
-- Published to a separate Kafka topic for downstream consumers.
-
-The cold-storage ingestion component consumes finalized candle events, batches records and writes the resulting datasets to MinIO.
-
-The exact persistence, publication and Kafka offset coordination strategy must ensure that retries and restarts do not cause unrecoverable data loss or duplicate accumulation.
-
-## 5. Real-Time and Historical Data Paths
-
-The architecture separates live client delivery from historical data retrieval.
-
-### 5.1 Real-Time Path
-
-```mermaid
-flowchart LR
-
-    K[("Kafka")]
-    MT["Market Ticker"]
-    R[("Redis Latest State")]
-    P[("Redis Pub/Sub")]
-    AG["API Gateway"]
-    WS["WebSocket"]
-    FE["Frontend"]
-
-    K --> MT
-    MT --> R
-    MT --> P
-    P --> AG
-    AG --> WS
-    WS --> FE
-```
-
-Redis provides the latest candle snapshot and live update notifications. The API Gateway distributes updates to connected frontend clients.
-
-### 5.2 Historical and Archival Path
+## Proposed flow
 
 ```mermaid
 flowchart TD
-
-    K[("Kafka: Executed Trades")]
-    MT["Market Ticker"]
-    F["Finalized Candle"]
-
-    TS[("TimescaleDB")]
-    KC[("Kafka: Finalized Candles")]
-    S["Cold-Storage Ingestion"]
-    M[("MinIO")]
-
-    K --> MT
-    MT --> F
-    F --> TS
-    F --> KC
-    KC --> S
-    S --> M
+    O["Order service"] -->|order.accepted| M["Matching engine"]
+    M -->|order.state| O
+    M --> T[("Kafka trade.executed")]
+    T --> O
+    O -->|SettleTrade| B["Billing and wallet"]
+    T --> N["Notification service"]
+    T --> A["Ticker consumer and finalizer"]
+    A --> D[("TimescaleDB market_data")]
+    D --> L["Ticker live publisher"]
+    L --> R[("Redis recent candles and Pub/Sub")]
+    R -->|Live updates| G["API gateway"]
+    W["Web terminal"] -->|REST| G
+    G -->|ListCandles| Q["Ticker query service"]
+    Q --> D
+    G -->|WebSocket| W
+    D --> P["Ticker outbox relay"]
+    P --> K[("Kafka market-candles")]
+    K --> S["Archive sink"]
+    S --> I[("MinIO")]
 ```
 
-TimescaleDB supports operational historical queries, while MinIO provides long-term object storage through an independent ingestion pipeline.
+The consumer, finalizer, live publisher, outbox relay and query handler run in the same Go process. The arrows to and from the engine show the intended topic contract. The ticker never participates in matching, credit reservation, settlement, energy dispatch or the engine's recovery handshake.
 
-## 6. Storage Responsibilities
+## Trace a fill through the system
 
-| Component | Stored data | Purpose |
-|---|---|---|
-| Kafka executed-trade topic | Executed trade events | Durable event processing and replay. |
-| Redis keys | Latest mutable candles | Low-latency snapshot retrieval. |
-| Redis Pub/Sub | Candle update notifications | Live API Gateway distribution. |
-| TimescaleDB | Finalized candle records | Historical chart queries. |
-| Kafka finalized-candle topic | Finalized candle events | Downstream archival ingestion. |
-| MinIO | Batched candle datasets | Long-term storage and analytics. |
+1. Order publishes an accepted order with `market_id.delivery_slot_start`. The matching engine copies the matched slot start into the proposed `TradeExecuted.delivery_slot_start` field on each fill. Two fills for the same order have different trade IDs. Buy and sell order updates describe the two sides of those fills.
+2. Ticker validates the binary fill and updates all enabled windows in **one TimescaleDB transaction**. It saves trade identity, ordering fields and pending live updates together. Only then can the consumer acknowledge the record.
+3. The live publisher refreshes recent Redis state and publishes full candle snapshots. Each gateway with local listeners forwards them. A chart initially loads and resynchronizes from committed rows, including the open candle.
+4. After a window ends and the consumer catches up, the finalizer closes it and inserts a publication in the same transaction. An outbox relay sends the closed snapshot to Kafka. The archive sink batches records independently of the live path.
 
-Important consistency boundaries:
+## Decisions that affect other teams
 
-- Duplicate executed trades must not increase candle volume more than once.
-- Candle revisions must prevent older updates from replacing newer state.
-- Redis Pub/Sub must not be treated as durable storage.
-- Finalized candle persistence and publication must tolerate retries and recovery.
-- TimescaleDB, rather than Redis, provides the historical query source.
+**Scope.** Trading one asset does not make delivery times interchangeable. Two executions at 10:15 UTC for different future slots can have different prices. This series intentionally combines them. Preserve the slot on the trade now. Defer per-slot aggregation, history and subscriptions until the [filtered chart](06-api-gateway-websocket-fanout.md) is introduced. Never truncate execution time to guess delivery time or construct a trading pair from grid IDs.
 
-## 7. Key Architectural Decisions
+**Storage.** The [data pipeline plan](../data_pipelines/diagram_overview.md) places live data in Redis, history in TimescaleDB and archives in MinIO. Persisting open state as well as history adds a write per window per fill. It makes a restart after offset commit recoverable even during a Redis outage. Measure that cost before adding batching. The pipeline diagram uses provisional topic names. For input use the current order defaults `order.accepted` and `trade.executed`.
 
-| Area | Decision | Reason |
-|---|---|---|
-| Latest candle storage | Redis | Fast access to the latest mutable candle state. |
-| Historical candle storage | TimescaleDB | Persistent time-series queries. |
-| Live update distribution | Redis Pub/Sub | Decouples ticker processing from API Gateway instances. |
-| WebSocket ownership | API Gateway | Keeps client connection management outside the ticker service. |
-| Slow-client handling | Bounded queues with latest-state coalescing | Prevents slow clients from blocking live delivery. |
-| Gateway subscriptions | Dynamic subscriptions with local reference counts | Avoids unnecessary subscriptions within each gateway instance. |
-| Cold-storage ingestion | Separate Kafka consumer/sink | Keeps file generation and MinIO uploads outside the ticker service. |
-
-### 7.1 Important Reliability Considerations
-
-- Kafka provides the durable executed-trade input stream.
-- Redis stores the latest state, but Pub/Sub notifications can be missed during disconnections.
-- API Gateway instances must recover by resubscribing and retrieving fresh candle snapshots.
-- Slow-client coalescing applies to outbound mutable candle updates, not incoming trade events or historical persistence.
-- Finalized candle writes and Kafka publication require a recovery-safe processing strategy.
-
-## 8. Scaling and Failure Isolation
-
-The main components can scale independently:
-
-- **Market Ticker:** Scale consumers according to Kafka partition count and trade-processing throughput.
-- **API Gateway:** Scale horizontally according to WebSocket connection volume.
-- **Redis:** Monitor latest-state operations, Pub/Sub throughput and memory usage.
-- **TimescaleDB:** Tune historical query performance, indexing and retention.
-- **Cold-storage ingestion:** Scale independently according to Kafka consumption and object-storage throughput.
-
-Failures should remain isolated wherever possible. For example, a MinIO outage should affect archival ingestion rather than block live candle aggregation. Similarly, a slow WebSocket client should not block updates to other clients.
-
-Recovery procedures and component-specific failure handling are documented separately.
-
-## 9. Interface Boundaries
-
-| Producer | Consumer | Data | Transport |
-|---|---|---|---|
-| Matching Engine | Market Ticker | Executed trades | Kafka |
-| Market Ticker | Redis | Latest candle state | Redis commands |
-| Market Ticker | API Gateway | Live candle updates | Redis Pub/Sub |
-| Market Ticker | TimescaleDB | Finalized candles | Database connection |
-| Market Ticker | Cold-storage ingestion | Finalized candle events | Kafka |
-| API Gateway | Frontend | Live updates | WebSocket |
-| Frontend | Historical market-data API | Historical candle requests | HTTP |
-| Cold-storage ingestion | MinIO | Candle datasets | Object storage API |
-
-Topic names, schemas, API paths, Redis key formats and database structures must be aligned with the actual GridX service contracts before implementation.
-
-## 10. Detailed Documentation
-
-The following documents describe each part of the architecture in greater detail.
-
-| Document | Subject |
-|---|---|
-| [01 - Architecture and Data Flow](01-architecture-and-data-flow.md) | Overall system architecture and component responsibilities. |
-| [02 - Kafka Trade Consumption](02-kafka-trade-consumption.md) | Executed-trade events, consumers, ordering and offset management. |
-| [03 - Candle Aggregation](03-candle-aggregation.md) | OHLCV calculations, timeframe boundaries and candle lifecycle. |
-| [04 - Redis Hot Storage and Pub/Sub](04-redis-hot-storage-and-pubsub.md) | Latest candle state and live update distribution. |
-| [05 - TimescaleDB Historical Storage](05-timescaledb-historical-storage.md) | Finalized candle persistence and historical queries. |
-| [06 - API Gateway WebSocket Fanout](06-api-gateway-websocket-fanout.md) | Client subscriptions and WebSocket delivery. |
-| [07 - Slow Clients and Backpressure](07-slow-client-and-backpressure.md) | Bounded queues, update coalescing and slow-client isolation. |
-| [08 - Recovery and Failure Handling](08-recovery-and-failure-handling.md) | Restart recovery, retries and consistency. |
-| [09 - Testing and Observability](09-testing-and-observability.md) | Validation, metrics, dashboards and testing strategy. |
-| [10 - Production Readiness](10-production-readiness.md) | Deployment requirements and production-readiness checks. |
-
-## 11. Summary
-
-The Market Ticker architecture transforms executed trades into live and historical market data through clearly separated responsibilities.
-
-- The Matching Engine produces executed trades.
-- Kafka provides durable trade-event transport.
-- The Market Ticker Service generates OHLCV candles.
-- Redis maintains the latest candle state and distributes live notifications.
-- TimescaleDB stores finalized historical candles.
-- A separate Kafka ingestion pipeline archives finalized candles to MinIO.
-- The API Gateway delivers live updates to frontend clients through WebSockets.
-
-This separation provides a foundation for scalable candle processing, low-latency market updates, historical data access and independent archival operations.
+**Transport.** The [services overview](../../architecture/services-overview.md) also mentions gRPC streaming. This plan keeps the Redis Pub/Sub live path and uses unary gRPC for reads. Implement one live transport. Ticker owns SQL and cache layout. Gateway owns client authentication, validation, rate limits and fanout.

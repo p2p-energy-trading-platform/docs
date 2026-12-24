@@ -2,251 +2,73 @@
 connie-title: Market Ticker Candle Aggregation
 ---
 
+# Building energy candles
 
----
+## Identity and time
 
-connie-title: Market Ticker - Candle Aggregation
----
+A candle represents every accepted execution in **`[openTime, closeTime)`** for one interval. Its identity is `(interval, openTime)`. Use UTC `executed_at`, even during replay. The initial chart keeps `delivery_slot_start` out of the candle key.
 
-# Market Ticker - Candle Aggregation
+For example, a trade at 10:16 for delivery at noon and another at 10:18 for delivery at 18:00 both contribute to the same 10:15–10:20 candle. A future slot filter would select fills by `delivery_slot_start` before applying these same execution-time windows. An aggregate candle alone cannot be split back into the two slots.
 
-## 1. Introduction
+| Web control | Proposed API interval | Duration in seconds | UTC alignment |
+|---|---|---:|---|
+| `1m` | `1m` | 60 | Every minute |
+| `5m` | `5m` | 300 | Minute 00, 05, 10, … |
+| `15m` | `15m` | 900 | Minute 00, 15, 30, 45 |
+| `1H` | `1h` | 3,600 | Start of hour |
+| `4H` | `4h` | 14,400 | Hour 00, 04, 08, 12, 16, 20 |
+| `1D` | `1d` | 86,400 | Midnight |
 
-The Candle Aggregation Engine converts executed trade events from Kafka into time-based OHLCV (Open, High, Low, Close, Volume) candles.
+For duration `D` seconds, calculate `start = floor(executed_at.seconds / D) * D` and `end = start + D`. Preserve fractional seconds when comparing fills. A trade at exactly 10:20:00 enters the next five-minute window. A window with no fills produces no row. Show the gap instead of inventing a price or zero-volume trade.
 
-The Market Ticker Service aggregates trades for each supported market and timeframe. Active candles are updated as new trades arrive. Once a candle satisfies its finalization conditions, it is marked as closed and made available for historical persistence.
+The initial list follows `frontend-web/src/components/trade/types.ts`. The earlier `30m`, `1w` and `1M` options can be added with a history backfill and client support. A 30-minute chart still measures executions. For calendar extensions use Monday 00:00 UTC for weeks and the first of each month for months.
 
-This document explains the candle data model, timeframe boundaries, OHLCV calculations, trade ordering and candle finalization.
+## One fill, six windows
 
-## 2. Candle Data Model
+The [sample trade](02-kafka-trade-consumption.md) at 10:15:10 updates windows starting at 10:15, 10:15, 10:15, 10:00, 08:00 and 00:00 respectively. Each receives 2,000 Wh. Summing volume across timeframes would count the same energy six times.
 
-Each candle contains the following information:
+For each window, apply the following rules in the [storage transaction](05-timescaledb-historical-storage.md).
 
-| Field | Description |
-|---|---|
-| `symbol` | Market identifier. |
-| `interval` | Candle timeframe. |
-| `open_time` | Start of the candle window. |
-| `close_time` | Exclusive end of the candle window. |
-| `open` | First qualifying trade price. |
-| `high` | Highest trade price. |
-| `low` | Lowest trade price. |
-| `close` | Last qualifying trade price. |
-| `volume` | Total executed energy quantity. |
-| `trade_count` | Number of unique executed trades. |
-| `is_closed` | Indicates whether the candle is finalized. |
-| `revision` | Version of the candle state, if implemented. |
+1. Compare fills by `(executed_at.seconds, executed_at.nanos, trade_id)` using UUID bytes for equal timestamps. This is a deterministic tie-breaker. The protobuf has no execution sequence, so actual matching order within a timestamp is unknown.
+2. Initialize all four prices from the first fill. Store the smallest and largest ordering keys seen. A new minimum replaces open, a new maximum replaces close. Update high and low by price independently.
+3. Add `quantity` to `volumeWh` and one to `tradeCount`. Use checked integer arithmetic. On overflow roll back the entire fill and alert. Never round a price or truncate Wh to whole kWh.
+4. Start `revision` at 1. Increment once for each newly applied fill and once for the transition to closed. Duplicate deliveries, retries of a publication and cache rebuilds leave it unchanged.
 
-Example:
+## Worked example
+
+These distinct fills execute on 20 December 2026. The price and fee columns are LKR minor units per kWh. T1–T3 abbreviate separate trade UUIDs.
+
+| Fill | UTC execution | Price | Grid fee | Wh | Arrival |
+|---|---|---:|---:|---:|---:|
+| T1 | 10:15:10 | 4600 | 400 | 2000 | 2 |
+| T2 | 10:16:20 | 4800 | 0 | 500 | 1 |
+| T3 | 10:19:40 | 4500 | 100 | 1200 | 3 |
+
+The active five-minute snapshot below uses the proposed gateway JSON shape. T1 determines open despite arriving after T2. T2 sets high. T3 sets both low and close.
 
 ```json
 {
-  "symbol": "GRID_A_GRID_B",
   "interval": "5m",
-  "open_time": "2026-12-20T10:15:00Z",
-  "close_time": "2026-12-20T10:20:00Z",
-  "open": "25.50",
-  "high": "27.00",
-  "low": "24.75",
-  "close": "26.25",
-  "volume": "45.75",
-  "trade_count": 8,
-  "is_closed": false,
-  "revision": 12
+  "openTime": "2026-12-20T10:15:00Z",
+  "closeTime": "2026-12-20T10:20:00Z",
+  "open": 4600,
+  "high": 4800,
+  "low": 4500,
+  "close": 4500,
+  "volumeWh": 3700,
+  "tradeCount": 3,
+  "isClosed": false,
+  "revision": 3
 }
 ```
 
-This is illustrative. Final field names, types, timestamp precision and numeric precision must follow the shared GridX market-data contract.
+Display 46.00 / 48.00 / 45.00 / 45.00 LKR/kWh and 3.7 kWh. Keep integer units through the service, storage and API. Replaying T2 produces no revision.
 
-## 3. Supported Timeframes
+## Closing and correcting a window
 
-The initial proposed timeframe set is:
+- **Open.** A new fill creates a row. Time advancing alone never creates one. Continue accepting fills during the configured grace period after `closeTime`.
+- **Pending close.** A periodic worker selects due open windows even on an idle market. After grace, capture the read-committed end offsets for every input partition. Wait until the ticker group's committed next offsets reach that fixed snapshot. Follow `order-service/internal/worker/recovery_readiness.go` for stable-offset checks. An empty partition with no records to process is caught up. Unknown progress blocks closure.
+- **Closed.** Lock each due row and recheck that it is still open. Set `isClosed=true`, increment the revision and record both live and archival work atomically. The example closes at revision 4. A later worker seeing it closed does nothing.
+- **Late fill.** A stable Kafka offset cannot guarantee event-time completeness. Apply a valid unseen fill to a retained closed row using the same ordering rules. Keep it closed, increment once and publish a corrected full snapshot to both paths. If the window had no prior fills, create it and let the normal close worker process it. Hold events outside verified history for reconciliation.
 
-| Interval | Duration / Calendar Window |
-|---|---|
-| `5m` | 5 minutes |
-| `15m` | 15 minutes |
-| `30m` | 30 minutes |
-| `1h` | 1 hour |
-| `4h` | 4 hours |
-| `1d` | 1 calendar day |
-| `1w` | 1 calendar week |
-| `1M` | 1 calendar month |
-
-These intervals must be aligned with frontend chart requirements and existing GridX contracts.
-
-Timeframe definitions should be configurable rather than implemented through duplicated timeframe-specific logic.
-
-## 4. Candle Window Calculation
-
-All candle boundaries use UTC to ensure consistent aggregation across service instances.
-
-### 4.1 Fixed-Duration Timeframes
-
-For a fixed-duration interval \(D\) and execution timestamp \(T\):
-
-\[
-open\_time = \left\lfloor \frac{T}{D} \right\rfloor \times D
-\]
-
-Candle windows use half-open intervals:
-
-\[
-[open\_time,\ open\_time+D)
-\]
-
-For example, a five-minute candle beginning at 10:15 UTC includes trades from 10:15:00 up to, but not including, 10:20:00.
-
-A trade executed exactly at 10:20:00 belongs to the next candle.
-
-### 4.2 Calendar-Based Timeframes
-
-Daily, weekly and monthly candles require calendar-aware boundaries.
-
-| Interval | Proposed UTC Boundary |
-|---|---|
-| `1d` | Midnight |
-| `1w` | Monday 00:00 |
-| `1M` | First day of the month at 00:00 |
-
-Monthly windows must account for different month lengths. Internal calculations use exclusive end boundaries; any inclusive display convention belongs to the API layer.
-
-## 5. OHLCV Calculation Rules
-
-Only successfully executed trades contribute to candle calculations. Unmatched orders, cancelled orders and order-book updates are excluded.
-
-For qualifying trades \(P_1, P_2, \ldots, P_n\):
-
-- **Open:** Price of the first trade under the agreed ordering policy.
-- **High:** Maximum executed trade price.
-- **Low:** Minimum executed trade price.
-- **Close:** Price of the last trade under the agreed ordering policy.
-- **Volume:** Sum of executed energy quantities.
-- **Trade count:** Number of unique executed trades.
-
-\[
-High = \max(P_1,P_2,\ldots,P_n)
-\]
-
-\[
-Low = \min(P_1,P_2,\ldots,P_n)
-\]
-
-\[
-Volume = \sum_{i=1}^{n} Quantity_i
-\]
-
-The close represents the last executed trade price, not an energy settlement price or market average.
-
-### Example
-
-Assume these trades belong to the same five-minute candle:
-
-| Trade | Execution Time | Price | Quantity |
-|---|---|---:|---:|
-| T1 | 10:15:10 | 25.50 | 10 |
-| T2 | 10:15:45 | 26.00 | 5 |
-| T3 | 10:16:20 | 24.75 | 12 |
-| T4 | 10:18:05 | 27.00 | 8 |
-| T5 | 10:19:40 | 26.25 | 10 |
-
-The resulting candle is:
-
-| Field | Value |
-|---|---:|
-| Open | 25.50 |
-| High | 27.00 |
-| Low | 24.75 |
-| Close | 26.25 |
-| Volume | 45 |
-| Trade count | 5 |
-
-A duplicate trade must not increase volume or trade count.
-
-## 6. Multiple Timeframe Aggregation
-
-A single executed trade contributes to the corresponding candle window for every supported timeframe.
-
-For example, a trade executed at 10:17 UTC may update the five-minute, fifteen-minute, thirty-minute, hourly, four-hour, daily, weekly and monthly candles.
-
-Each timeframe's window is calculated independently.
-
-```mermaid
-flowchart TD
-    A["Executed Trade Event"]
-    B["Validate Trade"]
-    C["Identify Market and Execution Time"]
-    D["Resolve Supported Timeframes"]
-    E["Calculate Candle Windows"]
-    F["Update OHLCV States"]
-    G["Publish Changed Candle States"]
-
-    A --> B --> C --> D --> E --> F --> G
-```
-
-The implementation may optimize processing, but it must preserve the same aggregation rules for every timeframe.
-
-## 7. Trade Ordering and Late Events
-
-OHLCV calculations must use execution order rather than simply relying on event arrival order.
-
-The proposed ordering contract is:
-
-1. Execution timestamp.
-2. Stable execution sequence or event identifier when timestamps are identical.
-
-The Matching Engine must provide or agree on the tie-breaking mechanism. Kafka partition ordering can support per-market ordering, but delayed events and replay must still be handled.
-
-A late-arriving trade is a valid executed-trade event received after the normal processing period for its candle window.
-
-- If its candle is still active, include it using the normal aggregation rules.
-- If it arrives after finalization, apply the agreed correction, reconciliation or rejection policy.
-- Never silently discard late events.
-
-A configurable grace period may delay finalization to allow outstanding events to arrive. Its duration must be based on observed processing latency and recovery requirements.
-
-The exact late-event policy remains an implementation decision.
-
-## 8. Candle Lifecycle and Revisions
-
-A candle follows this lifecycle:
-
-1. **Active:** Created when the first qualifying trade arrives and updated as additional trades are processed.
-2. **Finalization pending:** Its time window has ended, but the service is still checking processing progress and lateness conditions.
-3. **Finalized:** Its OHLCV values are considered complete under the accepted policy.
-
-The latest active candle state is maintained in Redis. Finalized candles are persisted in TimescaleDB and published to the finalized-candle Kafka topic.
-
-A candle is identified by its market, timeframe and start timestamp. Its revision distinguishes successive versions of the same candle.
-
-Revisions should increase when a new externally visible state is published. Consumers must not allow an older revision to overwrite a newer one.
-
-Post-finalization corrections, if supported, must follow an explicit revision and historical-update mechanism.
-
-## 9. Empty Candles and Numeric Accuracy
-
-The initial design does not automatically create candles for intervals without executed trades.
-
-If continuous chart intervals are required, empty candles may be generated using an agreed carry-forward policy. They must be distinguishable from candles containing actual trades.
-
-Price and quantity calculations must preserve the precision defined by the market-data contract. Fixed-point integers or decimal arithmetic should be used where binary floating-point errors would be unacceptable.
-
-The implementation must also detect invalid values and numeric overflow rather than silently rounding or truncating them.
-
-## 10. Aggregation State and Recovery
-
-Active candle state must survive or be reconstructable after a service restart.
-
-Recovery must account for candle values, processed trade identities, ordering information, revisions and Kafka consumer offsets.
-
-Redis provides the latest active candle snapshot but must not be treated as the only durable recovery mechanism. Kafka replay, deduplication and persisted state must be coordinated to prevent lost or double-counted trades.
-
-Detailed recovery behaviour is covered in [08 - Recovery and Failure Handling](08-recovery-and-failure-handling.md).
-
-## 11. Summary
-
-The Candle Aggregation Engine transforms executed trades into OHLCV candle states for multiple markets and timeframes.
-
-Its correctness depends on consistent UTC boundaries, accurate OHLCV calculations, deterministic trade ordering, duplicate prevention and controlled finalization.
-
-These candle states feed Redis for live updates and TimescaleDB for historical market data.
+For example, a fourth trade executed at 10:17 for 300 Wh at 4900 arriving after close raises high to 4900 and volume to 4000 Wh. Open and close stay unchanged, count becomes 4 and revision becomes 5. The 10:20 candle is unaffected. Other intervals containing 10:17 update independently, even if still open.

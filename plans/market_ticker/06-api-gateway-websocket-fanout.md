@@ -2,418 +2,129 @@
 connie-title: Market Ticker API Gateway and WebSocket Fanout
 ---
 
+# Gateway and trading terminal
 
-# API Gateway and WebSocket Fanout
+The gateway already implements ticket authentication, a WebSocket protocol and per-instance subscriptions. The **market feature** below is proposed. It fits [gateway story US-7.6](../../implementation_stories/api_gateway/stories.md) and the controls in [web story US-7.2](../../implementation_stories/Web/stories.md).
 
-## 1. Introduction
+## Two views of the same chart
 
-The API Gateway is the delivery layer between the Market Ticker Service and frontend applications.
+| View | Frontend behavior | Data required |
+|---|---|---|
+| Option 1 · Initial release | Show “All delivery slots” and the existing timeframe controls. Changing the order form's delivery slot leaves the chart alone. | One platform-wide series per interval, using the REST and WebSocket contracts below. |
+| Option 2 · Later extension | Add a selector with “All delivery slots” as the default and individual dated slots such as “20 Dec 2026, 12:00–12:30 UTC”. Reuse the same chart and timeframe controls. | For a selected slot, load history and subscribe to live candles for that slot only. |
 
-It provides two interfaces:
+Both views plot execution time on the X-axis and energy price in LKR/kWh on the Y-axis. Selecting a five-minute timeframe changes the candle width. Selecting a delivery slot later will change which trades enter each candle.
 
-- **REST API:** Retrieves historical candle data from TimescaleDB.
-- **WebSocket API:** Delivers live candle updates received through Redis Pub/Sub.
+Before enabling option 2, add slot-specific aggregation and distinguish the selected slot in storage, cache keys, queries and subscriptions. On a slot change, switch both the history request and the live subscription together. Keep the two series separate. Filtering platform-wide candles in the browser cannot reconstruct individual slot prices.
 
-The API Gateway manages client connections, authentication, subscriptions and message delivery. It does not consume executed trades, calculate OHLCV values, finalize candles or act as permanent market data storage.
+## Proposed read contract
 
-## 2. Architecture and Responsibilities
+Add `gridx.market.v1.MarketService/ListCandles` under `protobuf/proto/gridx/market/v1/`. Release Go and TypeScript SDKs before wiring the handlers. The [proposed delivery slot field](02-kafka-trade-consumption.md) stays on the trade. The initial chart API has no slot parameter. Use this field mapping for a shared `Candle` message, REST items, Redis snapshots and WebSocket payloads.
+
+| Protobuf field | Type | JSON field and meaning |
+|---|---|---|
+| `interval` | string | `interval` from the [allowlist](03-candle-aggregation.md) |
+| `open_time`, `close_time` | `google.protobuf.Timestamp` | `openTime`, `closeTime` in RFC 3339 UTC, end exclusive |
+| `open`, `high`, `low`, `close` | int64 | Same names, LKR minor units per kWh |
+| `volume_wh` | int64 | `volumeWh` in Wh |
+| `trade_count`, `revision` | int64 | `tradeCount` and `revision`, positive integers |
+| `is_closed` | bool | `isClosed`, true for a close or subsequent correction |
+
+These values are whole minor units and Wh. The gateway uses strings for fractional quantities in `src/common/validation.ts`. For these integer fields, map to JSON numbers only after checking safe integer range, as in `api-gateway/src/features/wallet/mapper.ts`. Apply the same check before Redis JSON encoding. Fail and alert on unsafe values instead of rounding. Do not pass raw protobuf JSON or JavaScript `bigint` to a socket.
+
+Add a gateway client under `src/transport/grpc/clients/` and handlers, schemas, mapper and provider under `src/features/market/`. Register the feature alongside IoT in `src/app.ts`. Use required auth, `authenticated-read` rate limiting and a bounded gRPC deadline.
+
+```http
+GET /api/v1/market/candles?interval=5m&from=2026-12-20T10:15:00Z&to=2026-12-20T10:20:00Z&limit=72
+Authorization: Bearer <access-token>
+```
+
+Require `interval`. Both bounds are optional UTC timestamps on the candle start, `from` inclusive and `to` exclusive. Reject `from >= to` when both are supplied. Proposed `limit` is 1–500, default 72 to match the current chart. Return the [newest page in ascending order](05-timescaledb-historical-storage.md). Omit `nextTo` on the last page.
+
+```json
+{
+  "candles": [
+    {
+      "interval": "5m",
+      "openTime": "2026-12-20T10:15:00Z",
+      "closeTime": "2026-12-20T10:20:00Z",
+      "open": 4600, "high": 4800, "low": 4500, "close": 4500,
+      "volumeWh": 3700, "tradeCount": 3,
+      "isClosed": true, "revision": 4
+    }
+  ]
+}
+```
+
+Use gateway validation errors for unsupported intervals or bad ranges. Return `{"candles":[]}` only for a successful empty query. Surface upstream failure through the existing gateway error mapper. Never substitute generated candles on error.
+
+## Existing socket, proposed topic
+
+Follow `api-gateway/docs/websocket-protocol.md` and `src/websocket/{schemas,protocol}.ts`. Obtain a single-use ticket with authenticated `POST /api/v1/ws/ticket`. Upgrade at `/api/v1/ws?ticket=<ticket>` within 30 seconds. Keep existing origin checks, heartbeat and reauthentication. The browser shares one socket across features.
+
+```json
+{"type":"subscribe","id":"chart-1","topic":"market.candles.5m"}
+```
+
+```json
+{"type":"subscribed","id":"chart-1","topic":"market.candles.5m","version":1,"timestamp":"2026-12-20T10:20:30.000Z"}
+```
+
+```json
+{
+  "type": "event",
+  "topic": "market.candles.5m",
+  "event": "candle",
+  "version": 1,
+  "timestamp": "2026-12-20T10:21:00.000Z",
+  "payload": {
+    "interval": "5m",
+    "openTime": "2026-12-20T10:15:00Z",
+    "closeTime": "2026-12-20T10:20:00Z",
+    "open": 4600, "high": 4900, "low": 4500, "close": 4500,
+    "volumeWh": 4000, "tradeCount": 4,
+    "isClosed": true, "revision": 5
+  }
+}
+```
+
+```json
+{"type":"unsubscribe","id":"chart-2","topic":"market.candles.5m"}
+```
+
+The last event corrects the earlier REST result. `version` identifies the gateway protocol. `timestamp` records when the gateway emitted the frame. Only `payload.revision` orders versions of the same window. Subscribe and unsubscribe take an ID and topic, with no extra fields except an optional empty `payload`.
+
+## Provider lifecycle
+
+Implement `TopicProvider` following `src/features/iot/live.ts`. Register through `app.realtime.registerTopicProvider` and clean it up on gateway shutdown.
+
+- `matches` recognizes the market prefix. `authorize` allows signed-in users to view aggregate candles for exactly the six supported suffixes. Return the validated topic itself as the internal key so `topicNameForKey` produces the correct client topic. Reject unknown or disallowed topics with `TOPIC_NOT_ALLOWED`. A failed authorization lookup yields `TOPIC_UNAVAILABLE`.
+- `onActive` starts a [shared Redis subscription](04-redis-hot-storage-and-pubsub.md) for the first local listener. `onIdle` tears it down after the last leaves. The gateway's `SubscriptionManager` already handles duplicate requests and disconnects. Cancel pending subscription work on idle and ignore callbacks from a previous subscription.
+- Forward valid snapshots with `app.realtime.publish(key, "candle", snapshot)`. Follow the IoT `stream-state` convention with `{"state":"interrupted"}` during loss and `{"state":"live"}` after initial Redis confirmation and recovery. The hooks are synchronous. A `subscribed` response alone cannot guarantee the Redis connection is ready.
+
+## Web integration and race handling
 
 ```mermaid
-flowchart TD
-    ME[Matching Engine] --> K[Kafka Executed Trades]
-    K --> MT[Market Ticker Service]
-
-    MT --> R[(Redis)]
-    MT --> TS[(TimescaleDB)]
-
-    R -->|Pub/Sub| RM[Redis Subscription Manager]
-    RM --> FR[Local Fanout Router]
-
-    FE[Frontend] -->|HTTP| REST[Historical REST API]
-    REST --> TS
-    TS --> REST
-
-    FE <-->|WebSocket| WS[WebSocket Manager]
-    WS --> SM[Subscription Manager]
-    SM --> RM
-    FR --> WS
-    WS --> FE
+sequenceDiagram
+    participant W as Web terminal
+    participant G as Gateway
+    participant R as Redis
+    participant T as Ticker
+    W->>G: Subscribe to market.candles.5m
+    G->>R: Subscribe on first local listener
+    G-->>W: subscribed
+    W->>G: GET candles
+    G->>T: ListCandles
+    R-->>G: Subscription ready
+    G-->>W: stream-state live
+    R-->>G: Corrected candle revision 5
+    G-->>W: candle revision 5
+    T-->>G: Earlier snapshot revision 4
+    G-->>W: REST page revision 4
+    Note over W: Keep revision 5 and refresh after live
 ```
 
-| Component | Responsibility |
-|---|---|
-| REST API | Retrieves historical candles from TimescaleDB. |
-| WebSocket Manager | Manages frontend connections. |
-| Authentication Layer | Validates client identity and permissions. |
-| Subscription Manager | Tracks local client subscriptions. |
-| Redis Subscription Manager | Manages dynamic Redis channel subscriptions. |
-| Message Router | Routes updates to matching local clients. |
-| Connection Registry | Tracks active connections and their subscriptions. |
-| Outbound Handler | Delivers updates without blocking other clients. |
-
-The responsibilities remain separated:
-
-- Matching Engine: Executes trades and publishes trade events.
-- Market Ticker Service: Aggregates trades and manages candle lifecycle.
-- Redis: Stores latest candle state and distributes live updates.
-- TimescaleDB: Stores finalized historical candles.
-- API Gateway: Delivers historical and live market data.
-- Frontend: Displays historical and live candle information.
-
-## 3. API Interface Design
-
-The following routes are proposed examples and must be aligned with existing GridX API conventions.
-
-### 3.1 Historical REST endpoint
-
-```http
-GET /api/market/candles
-```
-
-Example:
-
-```http
-GET /api/market/candles?market_id=BTC-USD&interval=5m&start_time=2026-12-20T10:00:00Z&end_time=2026-12-20T12:00:00Z&limit=500
-```
-
-Expected parameters:
-
-| Parameter | Purpose |
-|---|---|
-| `market_id` | Requested market. |
-| `interval` | Candle timeframe. |
-| `start_time` | Beginning of historical range. |
-| `end_time` | End of historical range. |
-| `limit` | Maximum number of returned candles. |
-
-The gateway validates parameters, enforces result limits and returns candles in chronological order.
-
-### 3.2 WebSocket endpoint
-
-```text
-/ws/market
-```
-
-The persistent connection supports:
-
-- Market and timeframe subscriptions.
-- Unsubscription requests.
-- Subscription acknowledgements and errors.
-- Initial candle snapshots.
-- Live candle updates and finalized candle notifications.
-- Connection health checks.
-
-Multiple subscriptions per connection may be supported within configured limits.
-
-## 4. WebSocket Connection Lifecycle
-
-The expected connection and subscription lifecycle is:
-
-1. Client establishes a WebSocket connection.
-2. Gateway authenticates the client and registers the connection.
-3. Client requests a market and timeframe subscription.
-4. Gateway validates the request and checks authorization.
-5. Subscription Manager registers the client locally.
-6. Redis Subscription Manager ensures the required channel is subscribed.
-7. Gateway retrieves the latest candle snapshot from Redis.
-8. Gateway sends the snapshot and begins forwarding newer updates.
-9. Client may unsubscribe or request additional subscriptions.
-10. Gateway cleans up all associated resources when the connection closes.
-
-The connection registry must support cleanup after both normal and unexpected disconnections.
-
-## 5. WebSocket Message Contracts
-
-The following JSON messages are illustrative. Final event names and fields must be agreed with the frontend and Market Ticker Service.
-
-### 5.1 Subscribe and unsubscribe
-
-Subscribe:
-
-```json
-{
-  "action": "subscribe",
-  "market_id": "BTC-USD",
-  "interval": "5m"
-}
-```
-
-Unsubscribe:
-
-```json
-{
-  "action": "unsubscribe",
-  "market_id": "BTC-USD",
-  "interval": "5m"
-}
-```
-
-The gateway validates the market, timeframe, client permissions and subscription limits. Clients must never supply Redis channel names directly.
-
-### 5.2 Subscription acknowledgement
-
-```json
-{
-  "event": "subscription.confirmed",
-  "market_id": "BTC-USD",
-  "interval": "5m"
-}
-```
-
-The acknowledgement confirms registration, not necessarily successful delivery of the initial snapshot.
-
-### 5.3 Candle snapshot and live update
-
-Both messages should carry the complete candle state.
-
-Illustrative snapshot:
-
-```json
-{
-  "event": "candle.snapshot",
-  "market_id": "BTC-USD",
-  "interval": "5m",
-  "revision": 12,
-  "candle": {
-    "open_time": "2026-12-20T10:15:00Z",
-    "close_time": "2026-12-20T10:20:00Z",
-    "open": "87500.00",
-    "high": "87650.00",
-    "low": "87450.00",
-    "close": "87600.00",
-    "volume": "12.450",
-    "trade_count": 38,
-    "is_closed": false
-  }
-}
-```
-
-Illustrative live update:
-
-```json
-{
-  "event": "candle.updated",
-  "market_id": "BTC-USD",
-  "interval": "5m",
-  "revision": 13,
-  "candle": {
-    "open_time": "2026-12-20T10:15:00Z",
-    "close_time": "2026-12-20T10:20:00Z",
-    "open": "87500.00",
-    "high": "87700.00",
-    "low": "87450.00",
-    "close": "87680.00",
-    "volume": "13.120",
-    "trade_count": 41,
-    "is_closed": false
-  }
-}
-```
-
-The frontend updates the existing candle rather than appending a duplicate.
-
-A finalized candle notification may use `candle.closed` with `is_closed: true`. Its contract must match the Market Ticker Service publication format.
-
-### 5.4 Errors and heartbeats
-
-Subscription errors should use structured codes and avoid exposing internal infrastructure details.
-
-```json
-{
-  "event": "subscription.error",
-  "market_id": "BTC-USD",
-  "interval": "5m",
-  "code": "UNSUPPORTED_INTERVAL",
-  "message": "The requested candle interval is not supported."
-}
-```
-
-Connection health may use WebSocket protocol-level Ping/Pong frames or application-level messages. The implementation should choose one consistent approach.
-
-## 6. Dynamic Redis Subscription Management
-
-Each API Gateway instance maintains its own mapping between Redis channels and local WebSocket clients.
-
-For example:
-
-```text
-BTC-USD:5m
-  ├── Client A
-  ├── Client B
-  └── Client C
-
-ETH-USD:15m
-  ├── Client D
-  └── Client E
-```
-
-Use local reference counting:
-
-1. First local subscriber joins: create the mapping and subscribe to Redis.
-2. Additional clients join: reuse the existing Redis subscription.
-3. A client leaves: remove it and decrement the reference count.
-4. Reference count reaches zero: unsubscribe from Redis and remove the mapping.
-
-This creates one Redis subscription per required market/timeframe channel per gateway instance, not one subscription per WebSocket client.
-
-The detailed Redis key, channel and synchronization design is covered in `04-redis-hot-storage-and-pubsub.md`.
-
-## 7. Message Routing and Snapshot Synchronization
-
-### 7.1 Local fanout
-
-When a Redis message arrives, the gateway:
-
-1. Identifies the market and timeframe.
-2. Validates the message structure.
-3. Finds the corresponding local subscriber group.
-4. Checks candle identity and revision.
-5. Ignores stale or duplicate states.
-6. Forwards the update to matching clients.
-
-The gateway must not recalculate or modify candle values. It should not query TimescaleDB for every live update.
-
-WebSocket writes must be isolated from Redis message processing so a slow client cannot block other clients. Per-client queues and backpressure handling are covered in `07-slow-client-and-backpressure.md`.
-
-### 7.2 Snapshot and live update synchronization
-
-Redis Pub/Sub is transient. A client subscribing while updates are arriving must not receive an older live state after a newer snapshot.
-
-The proposed sequence is:
-
-1. Register the client locally and ensure the Redis subscription is active.
-2. Buffer incoming updates while retrieving the latest Redis snapshot.
-3. Send the snapshot to the client.
-4. Compare buffered updates with the snapshot revision.
-5. Discard updates with older or equal revisions.
-6. Forward newer updates and continue normal delivery.
-
-Identify each candle using:
-
-```text
-market_id + interval + open_time
-```
-
-Revision comparisons apply only to the same candle identity. They must not be treated as a global ordering across markets or timeframes.
-
-The frontend must also merge historical REST results and live messages using candle identity and revision to avoid duplicate or stale candles.
-
-## 8. Multiple Gateway Instances
-
-The API Gateway should support horizontal scaling.
-
-Each instance independently manages:
-
-- Its WebSocket connections.
-- Its local subscriber registry.
-- Its Redis channel subscriptions.
-- Its client outbound delivery mechanisms.
-
-Redis Pub/Sub delivers publications to every gateway instance currently subscribed to the relevant channel. Each instance forwards updates only to its own matching local clients.
-
-Instances do not need shared in-memory connection registries. A gateway subscribes only to channels required by its local clients.
-
-Redis Pub/Sub provides at-most-once delivery. Messages published during a gateway's Redis disconnection are not replayed, making fresh snapshot retrieval essential after recovery.
-
-## 9. Recovery and Connection Cleanup
-
-### 9.1 Redis interruption
-
-When Redis connectivity is interrupted:
-
-1. Detect the failure and mark affected subscriptions unavailable.
-2. Keep valid WebSocket connections where possible.
-3. Reconnect using the configured retry strategy.
-4. Restore subscriptions for active local clients.
-5. Retrieve fresh candle snapshots.
-6. Synchronize snapshots with newly received updates.
-7. Resume normal delivery.
-
-### 9.2 Client disconnection
-
-When a WebSocket client disconnects:
-
-- Remove its connection record.
-- Remove it from all subscriber groups.
-- Decrement the corresponding reference counts.
-- Unsubscribe from channels with no remaining local subscribers.
-- Release client-specific queues and resources.
-
-### 9.3 Gateway restart
-
-A restarted instance rebuilds its local state as clients reconnect. It must recreate required Redis subscriptions and provide fresh snapshots rather than relying on previous in-memory connection state.
-
-## 10. Security and Performance
-
-The gateway must follow existing GridX authentication and authorization conventions.
-
-Key requirements:
-
-- Authenticate clients during connection establishment or through an explicitly defined authentication message.
-- Avoid exposing credentials in URLs and application logs.
-- Validate market, timeframe, permissions and subscription limits.
-- Reject malformed JSON, unsupported actions and oversized messages.
-- Construct Redis channel names internally.
-- Use HTTPS and secure WebSockets (`wss://`) in production.
-- Restrict Redis and TimescaleDB access to authorized backend services.
-
-Performance controls should include configurable connection and subscription limits, efficient market/timeframe-to-client routing, Redis subscription reuse, and WebSocket-compatible load balancing.
-
-Slow-client isolation, bounded queues, coalescing and write timeouts are specified separately in `07-slow-client-and-backpressure.md`.
-
-## 11. Observability and Testing
-
-Suggested gateway metrics:
-
-| Metric | Purpose |
-|---|---|
-| Active WebSocket connections | Measure connected clients. |
-| Connection and disconnection rates | Identify connection instability. |
-| Active local and Redis subscriptions | Monitor subscription demand. |
-| Subscription failures | Identify rejected or failed requests. |
-| Redis message receive rate | Measure incoming updates. |
-| WebSocket message send rate | Measure outgoing throughput. |
-| Snapshot retrieval latency | Monitor initial delivery performance. |
-| Message delivery latency | Measure gateway-to-client write latency. |
-| Client queue depth | Identify slow consumers. |
-| Redis reconnect count | Monitor connectivity instability. |
-| Authentication failures | Detect unauthorized access. |
-
-Testing should cover:
-
-- Historical REST queries, validation, ordering and result limits.
-- WebSocket authentication, connection lifecycle and cleanup.
-- Subscription, unsubscription and reference-counting behaviour.
-- Redis message routing and unrelated-client isolation.
-- Snapshot/live synchronization and revision handling.
-- Redis interruption, reconnection and fresh snapshot delivery.
-- Multiple gateway instances and independent local registries.
-- Slow-client behaviour and bounded outbound queues.
-
-## 12. Implementation Contract Checklist
-
-Before implementation, confirm:
-
-- [ ] REST route, query parameters, response schema and pagination.
-- [ ] WebSocket route, authentication and message contracts.
-- [ ] Supported markets and candle intervals.
-- [ ] Redis key and Pub/Sub channel naming conventions.
-- [ ] Candle identity and revision semantics.
-- [ ] Dynamic subscription and local reference-counting behaviour.
-- [ ] Snapshot/live synchronization strategy.
-- [ ] Connection limits, subscription limits and rate limits.
-- [ ] Recovery, cleanup and backpressure behaviour.
-- [ ] Metrics, logging and load-testing targets.
-
-## 13. Summary
-
-The API Gateway separates historical retrieval from real-time delivery:
-
-- REST retrieves finalized historical candles from TimescaleDB.
-- WebSockets deliver live candle states to frontend clients.
-- Redis Pub/Sub distributes updates to subscribed gateway instances.
-- Dynamic subscriptions and local reference counting avoid unnecessary Redis subscriptions.
-- Snapshot synchronization and revision checks prevent stale updates from replacing newer states.
-- Independent connection management and recovery support horizontal scaling.
-
-The gateway remains a delivery layer rather than a candle-processing or persistence component. This keeps frontend connection management separate from the Market Ticker Service and its data pipeline.
+1. Replace `makeCandles` inside `frontend-web/src/hooks/useTrade.ts`. Map the selected UI timeframe to its API token. Subscribe through `src/lib/realtime/client.ts`. Validate candle payloads separately because `src/lib/realtime/schemas.ts` accepts an unknown event payload.
+2. Fetch the visible range on every `subscribed` and `stream-state live`, including reconnect. If a request is running, schedule a follow-up fetch. Refresh periodically and after returning to the tab. Mark the chart stale during interruption. Keep REST usable when live updates fail.
+3. Merge incoming events and REST rows by `(interval, openTime)`, keeping the highest revision. Never replace a newer event with a delayed page. Refresh visible older pages too. On timeframe change, unsubscribe, cancel obsolete requests and discard late callbacks.
+4. Pass sorted UTC epoch **seconds** from `openTime` to `MarketChart.tsx`. Divide OHLC by 100 and Wh by 1,000 for display. Replace the demo AED label and the older story's RM label with LKR/kWh. Keep demo order book, quote and balance data separate from this chart until those features have their own production feeds.

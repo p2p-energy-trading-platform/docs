@@ -2,282 +2,86 @@
 connie-title: Market Ticker Kafka Trade Consumption
 ---
 
+# Consuming executed trades
 
----
+## Input contract
 
-connie-title: Market Ticker - Kafka Trade Consumption
----
+Use `protobuf/proto/gridx/trade/v1/trade_events.proto` and the generated `github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/trade/v1` package. Decode the Kafka value with `proto.Unmarshal` into `tradev1.TradeExecuted`. No JSON envelope or schema registry framing is present in the order decoder.
 
-# Market Ticker - Kafka Trade Consumption
-
-## 1. Introduction
-
-Apache Kafka acts as the durable event transport layer between the GridX Matching Engine and the Market Ticker Service.
-
-Whenever the Matching Engine successfully executes a trade, it publishes an executed-trade event to Kafka. The ticker consumes these events, validates them and passes valid trades to the Candle Aggregation Engine.
-
-This document defines the Kafka integration, event requirements, partitioning, consumer behaviour, duplicate detection and offset management.
-
-Actual topic names, event schemas and field names must follow the existing GridX implementation and shared contracts.
-
-## 2. Component Responsibilities
-
-| Component | Responsibility |
+| Setting | Value and status |
 |---|---|
-| Matching Engine | Publishes successfully executed trades with stable identifiers and execution details. |
-| Kafka | Provides durable event transport, partition ordering, consumer groups and replay. |
-| Market Ticker | Consumes, validates and deduplicates events before candle aggregation. |
+| Input | `KAFKA_TRADE_EXECUTED_TOPIC=trade.executed` in order and notification defaults |
+| Group | Proposed `KAFKA_TRADE_CONSUMER_GROUP=market-ticker-service`. Sharing `order-service-updates` or `notification-service` would split records between unrelated consumers. |
+| Record key | The [engine change plan](../matching-engine/proposed-engine-changes.md) proposes `trade_id` and a `trade.executed` message type header. Confirm on a real record. Decode identity from the value. |
+| Partitions | Read all partitions. Unrelated fills in one candle may land on different partitions. Check actual counts and retention before deployment. |
 
-The Matching Engine remains the authoritative source of trade execution information. Events must represent completed executions, not order submissions or unexecuted orders.
+## Proposed trade contract change
 
-Kafka provides partition-level ordering but does not guarantee application-level duplicate-free processing.
+Append one field to `gridx.trade.v1.TradeExecuted` in `trade_events.proto`. Field 21 is unused in v2.5.1. The file already imports `google/protobuf/timestamp.proto`.
 
-## 3. Kafka Topic and Partitioning
-
-### 3.1 Executed-Trade Topic
-
-The ticker consumes events from the topic containing successfully executed trades.
-
-The existing GridX naming convention must be reused. `completed-trades` is used as an illustrative topic name, not a confirmed deployed name.
-
-| Configuration | Requirement |
-|---|---|
-| Partitions | Support parallel processing across markets. |
-| Message key | Stable market identifier. |
-| Replication | Appropriate deployment-level replication. |
-| Retention | Sufficient for recovery and replay. |
-| Cleanup policy | Preserve required trade events. |
-
-Final partition count, replication factor and retention must reflect workload and recovery requirements.
-
-### 3.2 Market-Based Partitioning
-
-The Matching Engine should publish trades using the market identifier as the Kafka message key.
-
-For example: `GRID_A_GRID_B`.
-
-This routes trades for the same market to the same partition under a stable partitioning configuration.
-
-Kafka guarantees ordering within a partition, not across partitions. This allows same-market processing to remain ordered while different markets are processed concurrently.
-
-### 3.3 Consumer Group
-
-The Market Ticker Service uses a dedicated consumer group. All replicas participating in the same logical workload share its group identifier.
-
-Kafka distributes partitions among active consumers. The number of consumers cannot provide more partition-level parallelism than the number of assigned partitions.
-
-```mermaid
-flowchart TB
-    K[("Executed Trades Topic")]
-    P0["Partition 0"]
-    P1["Partition 1"]
-    P2["Partition 2"]
-    P3["Partition 3"]
-    C1["Ticker Consumer 1"]
-    C2["Ticker Consumer 2"]
-
-    K --> P0
-    K --> P1
-    K --> P2
-    K --> P3
-
-    P0 --> C1
-    P1 --> C1
-    P2 --> C2
-    P3 --> C2
+```protobuf
+google.protobuf.Timestamp delivery_slot_start = 21;
 ```
 
-The assignment is illustrative; Kafka determines actual partition allocation.
+The matching engine copies the matched orders' common `market_id.delivery_slot_start` into each new fill. Keep the same value on retries. Order enforces 30-minute slots starting at :00 or :30 UTC, so the end follows from the start. Never infer the slot from `executed_at`.
 
-## 4. Executed-Trade Event Contract
+Keep the topic, message version and all existing field numbers. Existing binary consumers can read new messages without using field 21. With the updated SDK, an absent timestamp means the slot is unknown. Older records still count toward the platform-wide chart. Only fills with a known, valid slot can contribute to a future filtered view.
 
-Each event must provide enough information to identify the execution and update the appropriate candle.
+## Example fill
 
-| Field | Purpose |
-|---|---|
-| `trade_id` | Stable unique execution identifier. |
-| `market_id` | Market identifier. |
-| `price` | Execution price. |
-| `quantity` | Executed energy quantity. |
-| `executed_at` | Actual execution timestamp. |
-| `event_id` | Separate event identifier, if supported. |
+The following **protobuf text fixture** represents the first trade in the [worked example](03-candle-aggregation.md). Serialize it before sending. Its quantity, price, fee and grids follow `TestConsumeTradePersistsExecutionBeforeCommit` in `order-service/internal/worker/state_consumer_test.go`.
 
-Illustrative JSON representation:
-
-```json
-{
-  "trade_id": "trade-12345",
-  "market_id": "GRID_A_GRID_B",
-  "price": "25.50",
-  "quantity": "12.75",
-  "executed_at": "2026-12-20T10:15:32.450Z"
-}
+```text
+event_id: "11111111-1111-4111-8111-111111111111"
+trade_id: "22222222-2222-4222-8222-222222222222"
+buy_order_id: "33333333-3333-4333-8333-333333333333"
+sell_order_id: "44444444-4444-4444-8444-444444444444"
+buyer_user_id: "55555555-5555-4555-8555-555555555555"
+seller_user_id: "66666666-6666-4666-8666-666666666666"
+buyer_grid_id: "grid01"
+seller_grid_id: "grid02"
+execution_price: 4600
+grid_fee_per_kwh: 400
+quantity: 2000
+grid_rule_version: 7
+executed_at { seconds: 1797761710 nanos: 0 }
 ```
 
-This example describes the logical information required. It does not replace the actual protobuf or other serialization contract.
+This fixture works with the current schema. After adding field 21, append the following line to test a trade executed at 10:15:10 UTC for delivery from 12:00 to 12:30 UTC on 20 December 2026.
 
-The production contract must define:
-
-- Numeric representation, precision and units.
-- Timestamp format and precision.
-- Trade identifier uniqueness and stability.
-- Rules for invalid price and quantity values.
-
-The execution timestamp determines candle assignment. Kafka arrival time must not replace it. Timestamps must be normalized to UTC before aggregation.
-
-## 5. Consumer Processing
-
-The ticker processes events from its assigned Kafka partitions.
-
-```mermaid
-flowchart TD
-    A["Receive Kafka Event"]
-    B["Deserialize and Validate"]
-    C{"Valid Event?"}
-    D["Check Trade Identity"]
-    E{"Already Processed?"}
-    F["Apply Candle Update"]
-    G["Make Processing Recoverable"]
-    H["Commit Offset"]
-    I["Handle Invalid Event"]
-
-    A --> B --> C
-    C -->|No| I
-    C -->|Yes| D --> E
-    E -->|Yes| G
-    E -->|No| F --> G
-    G --> H
+```text
+delivery_slot_start { seconds: 1797768000 nanos: 0 }
 ```
 
-The logical workflow is:
+## Validation and ownership
 
-1. Deserialize and validate the event.
-2. Check whether the trade has already been processed.
-3. Apply the candle update if it is new.
-4. Ensure processing effects are recoverable.
-5. Commit the corresponding Kafka offset.
+Mirror `order-service/internal/messaging/kafka/trade_executed.go` and `internal/domain/order.go`. Implement local validation using the shared SDK. Go's `internal` packages belong to their service.
 
-Invalid events must follow configured error handling. An event must not be skipped simply because it was received.
-
-## 6. Validation and Error Handling
-
-Validation should cover:
-
-- Deserialization and required fields.
-- Valid trade and market identifiers.
-- Execution timestamp format.
-- Price and quantity representation.
-- Supported market and execution rules.
-
-| Failure | Expected handling |
+| Fields | Rule |
 |---|---|
-| Malformed payload | Route to error handling. |
-| Missing identifiers | Reject and record. |
-| Invalid timestamp or numeric value | Reject and record. |
-| Unsupported market | Apply configured policy. |
-| Duplicate trade | Skip repeated aggregation. |
-| Temporary processing failure | Retry according to policy. |
+| `event_id`, `trade_id`, both order IDs and both user IDs | Each must parse as a non-nil, 36-character UUID. Require different buy and sell orders and different users. |
+| `executed_at` | Present, valid, nonzero protobuf Timestamp. Keep seconds and nanos for ordering. The fixture is 2026-12-20 10:15:10 UTC. |
+| `delivery_slot_start` (proposed) | If present, check for a valid, nonzero Timestamp aligned to a UTC half-hour with zero nanos. Flag malformed slot metadata and treat the slot as unknown. Keep an otherwise valid execution in the platform-wide chart. |
+| `quantity` | Positive `int64` Wh in multiples of `QuantityStepWH` (100 Wh). Count the fill once. |
+| `execution_price`, `grid_fee_per_kwh` | Positive price and nonnegative fee in LKR minor units per kWh. Only the price enters OHLC. See `protobuf/proto/gridx/billing/v1/order_billing.proto`. |
+| `buyer_grid_id`, `seller_grid_id`, `grid_rule_version` | String grid IDs and a `uint32` rule version describe the transfer. The order decoder copies the grids and does not require a positive version. None of these fields partitions the chart. |
 
-A dead-letter topic may isolate events that cannot be processed normally. Records should preserve the original payload, topic, partition, offset and failure reason.
+Order checks ownership, slot equality, grid IDs, limits and remaining capacity against its database. Billing checks settlement. Ticker cannot reconstruct those decisions from a fill. Investigate discrepancies with those services without joining their private tables or silently subtracting rejected settlements.
 
-Replayed events must pass through the same validation and idempotency controls.
+## Processing one record
 
-## 7. Duplicate Detection and Idempotency
+Follow `order-service/internal/messaging/kafka/clients.go` and `internal/worker/state_consumer.go`. Start with franz-go, `ReadCommitted`, `DisableAutoCommit`, `BlockRebalanceOnPoll` and `KeepControlRecords`. Use earliest retained data for an explicitly initialized new group. A lost offset on an established group requires a [recovery check](08-recovery-and-failure-handling.md).
 
-Kafka events may be delivered again after consumer crashes, partition reassignment or deliberate replay.
+1. Poll one record. A transaction control marker only advances the offset. Never decode it as a trade. Aborted application records must stay invisible.
+2. Decode and validate. Persist malformed input in a restricted quarantine keyed by topic, partition and offset with stage, reason and original bytes. A failed quarantine write is a failed record.
+3. In one transaction, associate `event_id` with `trade_id` and insert or compare the trade's immutable fields. A previously accepted identical fill with a different event UUID is still a duplicate. Persist the new association without changing candles. Quarantine reuse of an event ID for another trade or a trade ID with changed execution data.
+4. For a new fill, lock and update its windows in a fixed order, mark live work pending and enqueue any closed corrections. Commit the [database transaction](05-timescaledb-historical-storage.md).
+5. Call `CommitRecords` only after a durable outcome. On persistence or commit failure, rewind the local position to the failed record with its leader epoch while rebalances are blocked. Release with `AllowRebalance` on every poll path, back off and retry. After ownership changes let the assigned consumer resume from committed offsets.
 
-Without duplicate detection, repeated trades can incorrectly increase candle volume and trade count or change OHLC values.
+Use bounded database and commit timeouts. Never commit a later offset over unfinished work. Database uniqueness handles concurrent replay during reassignment. Keep raw payloads and party identifiers out of logs, Redis and public responses.
 
-The ticker must use a stable trade identifier for deduplication. If identifiers are not globally unique, the deduplication key must include the appropriate market or namespace.
+## Producer compatibility gate
 
-Deduplication state must be persistent or recoverable; an in-memory set alone is insufficient.
+`matching-engine/include/gridx/matching/adapters/kafka/KafkaTopics.hpp` names `trade.executed`, but `matching-engine/docker-compose.yml` sets `KAFKA_TRADE_TOPIC=completed-trades`. Its `src/adapters/kafka/TradeEventMapper.cpp` sets an empty event ID and uses legacy grid-zone setters. An empty ID fails both current order and notification validation.
 
-Trade identity and candle updates must also be coordinated. Recording a trade before updating its candle can cause a lost update, while updating the candle before recording the identity can cause double-counting after replay.
-
-The implementation therefore requires an idempotent processing strategy, such as transactional persistence, a durable processing ledger or another recoverable design.
-
-Redis, TimescaleDB and Kafka offset commits must not be assumed to participate in one atomic transaction.
-
-## 8. Ordering and Offset Management
-
-### 8.1 Trade Ordering
-
-Kafka preserves ordering within a partition. Market-based partitioning supports per-market ordering, but arrival order is not necessarily execution-time order.
-
-The aggregation engine must use execution timestamps and the agreed stable tie-breaker for trades sharing a timestamp.
-
-Late-event handling is defined in [03 - Candle Aggregation](03-candle-aggregation.md).
-
-### 8.2 Offset Management
-
-The ticker must not commit an offset merely because an event has been received.
-
-The event's effects must first be successfully applied or made recoverable.
-
-The consumer should use explicit offset management rather than uncontrolled automatic commits.
-
-When processing fails:
-
-- Do not commit past an event whose effects are not recoverable.
-- Retry transient failures according to policy.
-- Avoid unbounded retries for permanently invalid events.
-- Prevent later events from advancing offsets past earlier unfinished events.
-
-If events are processed concurrently, offset commits must respect completion order within each partition.
-
-Detailed coordination between Kafka offsets, aggregation state and persistence is covered in [08 - Recovery and Failure Handling](08-recovery-and-failure-handling.md).
-
-## 9. Consumer Rebalancing
-
-Kafka may reassign partitions when consumers join, leave or fail.
-
-When a partition is revoked, the ticker must stop accepting new work for it, complete or safely abandon in-flight processing, and commit only safely processed offsets.
-
-When a partition is assigned, it must restore the required aggregation and deduplication state before resuming consumption.
-
-Rebalancing must not cause previously applied trades to be counted twice.
-
-## 10. Observability and Testing
-
-Recommended metrics:
-
-| Metric | Purpose |
-|---|---|
-| Consumed events | Incoming trade throughput. |
-| Consumer lag | Unprocessed Kafka backlog. |
-| Processing latency | Event processing duration. |
-| Validation failures | Invalid event frequency. |
-| Duplicate events | Deduplication activity. |
-| Retry and dead-letter counts | Processing failures. |
-| Offset commit failures | Consumer progress problems. |
-| Rebalance count | Consumer-group stability. |
-
-Logs should include trade ID, market ID, topic, partition, offset and processing result where available.
-
-Testing must cover event validation, consumer-group behaviour, partition ordering, duplicate delivery, offset commits, replay, rebalancing, dead-letter handling and failures between deduplication and candle updates.
-
-## 11. Implementation Contract Checklist
-
-Before integration, confirm the following against the existing GridX codebase:
-
-| Contract | Required confirmation |
-|---|---|
-| Topic | Actual executed-trade topic. |
-| Serialization | Existing event format and schema. |
-| Message key | Market identifier convention. |
-| Trade identity | Stable unique trade ID. |
-| Numeric fields | Price and quantity types, precision and units. |
-| Timestamp | Execution timestamp format and precision. |
-| Partitioning | Per-market ordering requirements. |
-| Consumer group | Dedicated ticker group identifier. |
-| Offset strategy | Processing and commit policy. |
-| Error handling | Retry and dead-letter policy. |
-| Retention | Required recovery and replay window. |
-
-## 12. Summary
-
-Kafka provides the durable executed-trade pipeline for the Market Ticker Service.
-
-The Matching Engine publishes completed trades, while the ticker consumes, validates, deduplicates and forwards them for candle aggregation.
-
-The design depends on stable market-based partitioning, unique trade identifiers, idempotent processing, explicit offset management and recoverable consumer state.
+Before enabling real ingestion, align producer configuration and generated SDK fields. Verify UUIDs, stable trade IDs across retries, units, timestamp, key and transaction behavior with a captured test fill accepted by all three consumers. Until then, use serialized fixtures on an isolated test topic. Do not subscribe to both topic names or relax validation to support the old mapper.
