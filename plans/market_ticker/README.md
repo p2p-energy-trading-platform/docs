@@ -1,100 +1,43 @@
 ---
-connie-title: Introduction to Market Ticker Service
+connie-title: Market Ticker Architecture
 ---
 
-# Introduction to Market Ticker Service
+# Market ticker service
 
-This service handles listening to closed trades from a kafka topic and tehn formulating candles for real time, hot and warm storage as well as pushing the candles back to kafka so it will be later stored in cold storage by appropriate tools.
+The ticker will show traders how much electricity changed hands on GridX and at what price. Each time window has one candle showing the opening, highest, lowest and closing prices and the volume traded (OHLCV). It also counts fills. A fill is one execution between a buy order and a sell order.
 
-### What this service does?
+For example, a 2,000 Wh fill at 4,600 minor units per kWh adds **2 kWh at 46.00 LKR/kWh**. A buyer grid fee of 400 adds 4.00 LKR/kWh to the buyer's cost. The chart still shows 46.00. Billing settlement and physical meter readings do not change the execution price.
 
-1. Listen to closed trades from kafka topics and formulate candles for particular set of timeframes (timeframes are not decided)
-1. Load hot candles from timescaledb for all accepted timeframes into redis during startup (Number of hot candles is not decided yet)
-1. Keep the above hot candles updated with newly formed candles
-1. Simultaneously publish live candle updates to redis pub/sub topic so that can be consumed by api gateway which will then open a websocket to frontend to stream live candles in real time.
-1. This service also stores formed candles in timescaledb for recent historical data fetching
-1. Pushes formed candles to apache kafka topic (this will later be consumed by plugin that directly batches and stores them on minio)
+## Scope of the first chart
 
-### Data format
+- **Option 1 · Platform-wide chart (initial release).** Group electricity trades across all grids and 30-minute delivery slots by `executed_at`. Label the chart “All delivery slots”. Selecting a slot on the order form leaves the chart unchanged.
+- **One candle per interval and UTC start.** The proposed intervals match the web terminal. Each fill updates `1m`, `5m`, `15m`, `1h`, `4h` and `1d`. A window includes its start and excludes its end. Leave gaps where there were no trades.
+- **One source of fills.** Consume binary `gridx.trade.v1.TradeExecuted` on `trade.executed` in a separate Kafka group. Count a `trade_id` once, even if both orders are updated or the event is redelivered.
+- **One read path for clients.** The API gateway serves chart history and current state through a proposed ticker gRPC query. Redis Pub/Sub supplies best-effort updates to the gateway's existing WebSocket. Recover missed updates by refetching the chart.
 
-Example of a 15 minute live candle:
+## What exists and what changes
 
-```json
-{
-    "open_time": 1782504000, // Epoch timestamp (seconds) when this 15-minute window started (Ex: 14:00:00)
-    "close_time": 1782504899, // Epoch timestamp (seconds) when this window ends (Ex: 14:14:59)
-    "is_closed": false, // 'false' means this candle is live and still changing shape with every new peer trade
-    "open": 14.50, // Price of the very first energy trade executed at the start of this 15-minute window
-    "high": 18.25, // Highest matched rate during the window (Ex: during a peak demand cloud-cover event)
-    "low": 12.10, // Lowest matched rate during the window (Ex: peak sunshine, excess solar supply)
-    "close": 15.10, // The final execution price or the official market settlement rate for this block
-    "volume": 2450.75, // Total volume of electrical energy successfully traded/delivered, measured in kWh
-    "trade_count": 142 // (optional: might not be needed, I am unsure)
-}
-```
+| Available today | Work proposed here |
+|---|---|
+| Shared trade protobuf, Go SDK, order and notification consumers | Build `market-ticker-service` and verify the engine produces compatible records. |
+| TimescaleDB with `market_data`, Redis and Kafka | Add ticker migrations, a durable record of processed trades, recent candle cache and live channels. |
+| Gateway WebSocket protocol and web chart with generated sample candles | Add a market topic provider, history RPC and REST route. Replace mock candles and currency labels in web. |
+| Kafka Connect and MinIO | Publish closed candles to `market-candles` and provision a separate archival sink. |
 
-### Timeframes
+**Option 2 · Slot-specific chart (later).** The [same chart component](06-api-gateway-websocket-fanout.md) can later offer a choice between all delivery slots and one selected slot. Both views keep execution time on the horizontal axis. To preserve the information needed for that filter, add only [`delivery_slot_start` to each trade](02-kafka-trade-consumption.md) now. The initial release has no slot selector or per-slot candles.
 
-**NOTE**: Not finalized
+## Implementation guide
 
-* 5 minute
-* 15 minute
-* 30 minute
-* 1 hour
-* 4 hours
-* 1 day
-* 1 week
-* 1 month
-
-### Example flow of data
-
-This is not finalized and does not include the full deep view.
-
-**NOTE:** All kafka and redis topic/key names mentioned in this diagram are not finalized
-
-```mermaid
-graph TD
-    %% Operational Inputs & Triggers
-    KafkaTrades[("Kafka Topic:<br>completed-trades")] -->|"1. Stream Trades"| Engine
-    TimescaleDB[("TimescaleDB<br>(Warm Storage)")] -.->|"2. Bootstrap Hot Candles<br>(Startup Only)"| Engine
-
-    %% Core Service Boundary
-    subgraph MarketTickerService ["Market Ticker Service Layer"]
-        Engine["Market Ticker Engine"]
-        TimeframeAggregator{"Timeframe Aggregator<br>(5m, 15m, 30m, 1h, 4h, 1d, 1w, 1M)"}
-        
-        Engine --> TimeframeAggregator
-    end
-
-    %% Hot/Real-Time Serving Path
-    TimeframeAggregator -->|"3. Continuously Mutate State"| RedisHot[("Redis Cache<br>(Hot Storage)")]
-    TimeframeAggregator -->|"4. Publish Live Ticks"| RedisPubSub[("Redis Pub/Sub")]
-
-    %% Warm/Persistent Path
-    TimeframeAggregator -->|"5. Save Finalized Candles"| TimescaleDB
-
-    %% Analytical / Cold Storage Path
-    TimeframeAggregator -->|"6. Emit Closed Candles"| KafkaCandles[("Kafka Topic:<br>market-candles")]
-
-    %% External Systems Interfacing with Ticker Service (Contextual Only)
-    subgraph ClientDelivery ["Downstream Real-Time Delivery"]
-        RedisPubSub -->|"Consume"| APIGateway["API Gateway"]
-        APIGateway -->|"WebSockets"| Frontend["Frontend UI / Clients"]
-    end
-
-    subgraph ColdStoragePipeline ["Downstream Cold Ingestion"]
-        KafkaCandles -->|"Consume & Batch"| SinkTool["Kafka Connect / Vector"]
-        SinkTool -->|"7. Write Parquet/CSV"| MinIO[("MinIO Cluster<br>(Cold Storage)")]
-    end
-
-    %% Styling Elements for Clarity
-    classDef coreEngine fill:#1a202c,stroke:#3182ce,stroke-width:2px,color:#fff;
-    classDef storage fill:#2b6cb0,stroke:#2b6cb0,color:#fff;
-    classDef transient fill:#2c5282,stroke:#2b6cb0,color:#fff;
-    classDef downstream fill:#4a5568,stroke:#718096,color:#fff;
-    
-    class Engine,TimeframeAggregator coreEngine;
-    class KafkaTrades,KafkaCandles,TimescaleDB,RedisHot,MinIO storage;
-    class RedisPubSub transient;
-    class APIGateway,Frontend,SinkTool downstream;
-```
+| Document | Question it answers |
+|---|---|
+| [01 · Architecture and data flow](01-architecture-and-data-flow.md) | Who owns each step and which repositories already support it? |
+| [02 · Kafka trade consumption](02-kafka-trade-consumption.md) | How do we validate a fill and when can the offset advance? |
+| [03 · Candle aggregation](03-candle-aggregation.md) | How do out-of-order, duplicate and late trades change a candle? |
+| [04 · Redis and Pub/Sub](04-redis-hot-storage-and-pubsub.md) | How do recent candles and live notifications stay in sync? |
+| [05 · TimescaleDB and history](05-timescaledb-historical-storage.md) | What is persisted together and how is history paged? |
+| [06 · Gateway and web](06-api-gateway-websocket-fanout.md) | How does the terminal subscribe, load and refresh a chart? |
+| [07 · Backpressure](07-slow-client-and-backpressure.md) | What happens when a client or dependency falls behind? |
+| [08 · Recovery](08-recovery-and-failure-handling.md) | What survives a crash and how does replay work? |
+| [09 · Tests and observability](09-testing-and-observability.md) | How do we prove correctness and detect gaps? |
+| [10 · Rollout](10-production-readiness.md) | What must be provisioned and verified before release? |
+| [11 · Go service layout](11-service-folder-structure.md) | Where does each responsibility belong in the new repository? |

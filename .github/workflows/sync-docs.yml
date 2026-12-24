@@ -40,10 +40,7 @@ jobs:
           node scripts/prepare-confluence-docs.js
 
       - name: Publish Markdown Docs to Confluence
-        uses: markdown-confluence/publish-action@v5
-        env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-          PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
+        uses: markdown-confluence/publish-action@7710a0f79367aca135b8c892a7b717eac1a4c848 # v7.0.0
         with:
           confluenceBaseUrl: 'https://vidurshan145.atlassian.net' 
           confluenceParentId: '5472427'   
