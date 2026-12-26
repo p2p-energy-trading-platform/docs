@@ -44,10 +44,10 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 
 **Acceptance criteria**
 
-- [ ] Follow the order and billing Go layout with `cmd/ticker`, `cmd/migrate`, application wiring, validated environment configuration, structured logging, graceful shutdown and colocated tests. Include the Dockerfile, Compose service, Taskfile, example environment and CI checks.
+- [x] Follow the order and billing Go layout with `cmd/ticker`, `cmd/migrate`, application wiring, validated environment configuration, structured logging, graceful shutdown and colocated tests. Include the Dockerfile, Compose service, Taskfile, example environment and CI checks.
 - [ ] Register the repository in the workspace Taskfile and root Compose. Reach Kafka, Redis and TimescaleDB through the shared network. Provision input and output topic access and an independent ticker consumer group.
 - [ ] Run embedded Goose migrations as the ticker role in `market_data`. Create the candle hypertable, trade and event tracking, quarantine, pending live updates and closed-candle outbox. Keep the nullable delivery slot on processed trades only. Verify access to private tables is restricted.
-- [ ] Demonstrate migration status and upgrade on clean and existing volumes. Invalid settings fail startup. Expose `/healthz`, gRPC health and `/metrics`. A missing migration prevents readiness.
+- [x] Demonstrate migration status and upgrade on clean and existing volumes. Invalid settings fail startup. Expose `/healthz`, gRPC health and `/metrics`. A missing migration prevents readiness.
 
 **Plan** — [Go layout](../../plans/market_ticker/11-service-folder-structure.md) · [Storage schema](../../plans/market_ticker/05-timescaledb-historical-storage.md) · [Configuration and provisioning](../../plans/market_ticker/10-production-readiness.md)
 
@@ -59,11 +59,11 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 
 **Acceptance criteria**
 
-- [ ] Consume committed `trade.executed` records with manual offset management. Validate UUIDs, distinct parties and orders, timestamp, positive price, nonnegative fee and positive quantities in 100 Wh steps. Skip transaction markers safely. Quarantine invalid records durably before advancing.
-- [ ] Use UTC execution time and half-open windows for `1m`, `5m`, `15m`, `1h`, `4h` and `1d`. Combine all grids and slots. Order fills by timestamp including nanos, then trade UUID. Use checked integer arithmetic, exclude fees and leave empty windows absent.
-- [ ] Commit trade and event identities, ordering keys, all window updates and pending live work in one transaction. Commit the Kafka offset afterwards. Retry a failed write or acknowledgement without skipping a record.
-- [ ] Replay identical fills with different event IDs and with or without slot metadata. Preserve a known slot without changing OHLCV or revision. Flag malformed slot metadata, keep otherwise valid fills in the aggregate and quarantine conflicting known identities or slots.
-- [ ] Deliver the worked example out of order across partitions. The 10:15 five-minute candle has OHLC 4600 / 4800 / 4500 / 4500, 3700 Wh, three fills and revision 3. Inject a mid-transaction failure and a restart after commit. The recovered result is identical.
+- [x] Consume committed `trade.executed` records with manual offset management. Validate UUIDs, distinct parties and orders, timestamp, positive price, nonnegative fee and positive quantities in 100 Wh steps. Skip transaction markers safely. Quarantine invalid records durably before advancing.
+- [x] Use UTC execution time and half-open windows for `1m`, `5m`, `15m`, `1h`, `4h` and `1d`. Combine all grids and slots. Order fills by timestamp including nanos, then trade UUID. Use checked integer arithmetic, exclude fees and leave empty windows absent.
+- [x] Commit trade and event identities, ordering keys, all window updates and pending live work in one transaction. Commit the Kafka offset afterwards. Retry a failed write or acknowledgement without skipping a record.
+- [x] Replay identical fills with different event IDs and with or without slot metadata. Preserve a known slot without changing OHLCV or revision. Flag malformed slot metadata, keep otherwise valid fills in the aggregate and quarantine conflicting known identities or slots.
+- [x] Deliver the worked example out of order across partitions. The 10:15 five-minute candle has OHLC 4600 / 4800 / 4500 / 4500, 3700 Wh, three fills and revision 3. Inject a mid-transaction failure and a restart after commit. The recovered result is identical.
 
 **Plan** — [Trade consumption](../../plans/market_ticker/02-kafka-trade-consumption.md) · [Worked example](../../plans/market_ticker/03-candle-aggregation.md) · [Write transaction](../../plans/market_ticker/05-timescaledb-historical-storage.md)
 
@@ -75,10 +75,10 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 
 **Acceptance criteria**
 
-- [ ] Gate initial readiness on catch-up. After the grace period, capture stable end offsets across all input partitions and wait for committed progress. Close due windows even without a new fill. A lagging partition delays closure.
-- [ ] Lock and recheck the candle before closing. Persist its new revision, pending live work and immutable archive outbox row atomically. Running the finalizer twice produces one close.
-- [ ] Apply valid late fills to retained windows. Keep closed windows closed and publish a higher revision through both pending paths. Route fills outside verified history to reconciliation. The example closes at revision 4 and the late fill produces revision 5, high 4900 and 4000 Wh.
-- [ ] Implement `ListCandles` with interval validation, inclusive `from`, exclusive `to`, default 72 rows and a maximum of 500. Return the newest page in ascending order with `nextTo` only when more rows exist. Test gaps, empty history, invalid requests and adjacent pages without duplicates.
+- [x] Gate initial readiness on catch-up. After the grace period, capture stable end offsets across all input partitions and wait for committed progress. Close due windows even without a new fill. A lagging partition delays closure.
+- [x] Lock and recheck the candle before closing. Persist its new revision, pending live work and immutable archive outbox row atomically. Running the finalizer twice produces one close.
+- [x] Apply valid late fills to retained windows. Keep closed windows closed and publish a higher revision through both pending paths. Route fills outside verified history to reconciliation. The example closes at revision 4 and the late fill produces revision 5, high 4900 and 4000 Wh.
+- [x] Implement `ListCandles` with interval validation, inclusive `from`, exclusive `to`, default 72 rows and a maximum of 500. Return the newest page in ascending order with `nextTo` only when more rows exist. Test gaps, empty history, invalid requests and adjacent pages without duplicates.
 
 **Plan** — [Closing and correcting](../../plans/market_ticker/03-candle-aggregation.md) · [History and outbox](../../plans/market_ticker/05-timescaledb-historical-storage.md) · [Catch-up and recovery](../../plans/market_ticker/08-recovery-and-failure-handling.md)
 
@@ -90,10 +90,10 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 
 **Acceptance criteria**
 
-- [ ] Bootstrap bounded recent Redis snapshots from TimescaleDB. Drain pending changes, update cache before publishing and prevent stale revisions from overwriting newer data. Publish corrections even for evicted windows. Clear only the pending revision actually sent.
-- [ ] Wire the typed ticker client and authenticated, rate-limited `GET /api/v1/market/candles`. Validate range and safe integer conversion. Return distinct responses for empty history, bad requests and unavailable upstreams.
-- [ ] Register a topic provider for `market.candles.<interval>` on the existing ticketed socket. Allow only supported intervals. Share Redis subscriptions per gateway replica from first listener to last disconnect. Forward full `candle` events without party or order identifiers.
-- [ ] Exercise two gateway replicas and a slow browser. Only the slow connection closes under the existing buffered-byte policy. A Redis outage leaves ingestion and history running. Rebuild and signal `stream-state` recovery without waiting for another trade.
+- [x] Bootstrap bounded recent Redis snapshots from TimescaleDB. Drain pending changes, update cache before publishing and prevent stale revisions from overwriting newer data. Publish corrections even for evicted windows. Clear only the pending revision actually sent.
+- [x] Wire the typed ticker client and authenticated, rate-limited `GET /api/v1/market/candles`. Validate range and safe integer conversion. Return distinct responses for empty history, bad requests and unavailable upstreams.
+- [x] Register a topic provider for `market.candles.<interval>` on the existing ticketed socket. Allow only supported intervals. Share Redis subscriptions per gateway replica from first listener to last disconnect. Forward full `candle` events without party or order identifiers.
+- [x] Exercise two gateway replicas and a slow browser. Only the slow connection closes under the existing buffered-byte policy. A Redis outage leaves ingestion and history running. Rebuild and signal `stream-state` recovery without waiting for another trade.
 
 **Plan** — [Redis publication](../../plans/market_ticker/04-redis-hot-storage-and-pubsub.md) · [Gateway protocol](../../plans/market_ticker/06-api-gateway-websocket-fanout.md) · [Backpressure](../../plans/market_ticker/07-slow-client-and-backpressure.md)
 
@@ -105,10 +105,10 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 
 **Acceptance criteria**
 
-- [ ] Replace `makeCandles` in the trading hook with history and the shared realtime client. Map all six timeframe controls to API intervals. Label the chart “All delivery slots”. Changing the order form's delivery slot leaves the chart request and subscription unchanged.
-- [ ] Plot execution-window starts in UTC epoch seconds. Display LKR/kWh and kWh, converting exactly once. A 2,000 Wh fill at 4600 with a grid fee of 400 displays 2 kWh at 46.00 LKR/kWh.
-- [ ] Merge REST and live snapshots by interval and start, keeping the highest revision. Deliver live revision 5 before REST revision 4 and verify the correction survives. Switching timeframes cancels old requests and subscriptions.
-- [ ] Refresh visible history on subscription, recovery, tab return and periodic resync. Show empty, stale and error states without synthetic prices. Demonstrate reconnect and a correction to an older visible candle.
+- [x] Replace `makeCandles` in the trading hook with history and the shared realtime client. Map all six timeframe controls to API intervals. Label the chart “All delivery slots”. Changing the order form's delivery slot leaves the chart request and subscription unchanged.
+- [x] Plot execution-window starts in UTC epoch seconds. Display LKR/kWh and kWh, converting exactly once. A 2,000 Wh fill at 4600 with a grid fee of 400 displays 2 kWh at 46.00 LKR/kWh.
+- [x] Merge REST and live snapshots by interval and start, keeping the highest revision. Deliver live revision 5 before REST revision 4 and verify the correction survives. Switching timeframes cancels old requests and subscriptions.
+- [x] Refresh visible history on subscription, recovery, tab return and periodic resync. Show empty, stale and error states without synthetic prices. Demonstrate reconnect and a correction to an older visible candle.
 
 **Plan** — [Web integration and chart modes](../../plans/market_ticker/06-api-gateway-websocket-fanout.md) · [Reconnect behavior](../../plans/market_ticker/07-slow-client-and-backpressure.md)
 
@@ -120,10 +120,10 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 
 **Acceptance criteria**
 
-- [ ] Relay immutable closed snapshots from the outbox to `market-candles` with a stable interval/start key. Mark sent only after broker acknowledgement. Retry without blocking trade ingestion.
+- [x] Relay immutable closed snapshots from the outbox to `market-candles` with a stable interval/start key. Mark sent only after broker acknowledgement. Retry without blocking trade ingestion.
 - [ ] Provision a separate sink consumer group, compatible protobuf decoding, private bucket and restricted credentials. Document file format, batching, object paths, manifests and retention. Confirm open candles never enter the archive.
-- [ ] Interrupt publication after broker acknowledgement and interrupt upload before offset commit. Replay duplicates and deliver a correction before its original close. Verify the archive retains each logical version once and returns the highest revision for history.
-- [ ] Reconcile archive coverage against TimescaleDB after a MinIO outage. Keep source records available until recovery and coverage checks pass.
+- [x] Interrupt publication after broker acknowledgement and interrupt upload before offset commit. Replay duplicates and deliver a correction before its original close. Verify the archive retains each logical version once and returns the highest revision for history.
+- [x] Reconcile archive coverage against TimescaleDB after a MinIO outage. Keep source records available until recovery and coverage checks pass.
 
 **Plan** — [Archive contract](../../plans/market_ticker/05-timescaledb-historical-storage.md) · [Failure matrix](../../plans/market_ticker/08-recovery-and-failure-handling.md)
 
