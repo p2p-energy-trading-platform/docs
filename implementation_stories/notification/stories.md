@@ -91,7 +91,7 @@ These stories unblock the Notification Service. They can start now.
 
 **Acceptance Criteria:**
 
-- The proto contains the RPCs in the plan: inbox, preferences, unsubscribe and push tokens. `SendNotification` can be added later (see backlog).
+- The proto contains the RPCs in the plan: inbox, preferences, unsubscribe and push tokens.
 - `RealtimeUserEvent` is defined.
 - `buf lint` and `buf breaking` pass.
 - New versions of `typescript-sdk`, `go-sdk` and `cpp-sdk` are released.
@@ -732,12 +732,6 @@ These are not needed for the project demo. Create them as backlog items, not spr
 | US-8.1 | Email bounces and spam complaints | Mailtrap webhook, `email_suppressions`. See [05-email-channel.md §5](../../plans/notification/05-email-channel.md) |
 | US-8.2 | Production email domain (SPF, DKIM, DMARC) | Infra. Only needed to email real users outside the Mailtrap sandbox |
 | US-8.3 | Data retention jobs and delivery retry script | 90-day inbox cleanup, `deliveries:retry`. See [04-data-model.md §3](../../plans/notification/04-data-model.md) |
-| US-8.4 | Grid fee change broadcast | Topic and owner for `GridTransferRule` changes not confirmed yet |
-| US-8.5 | Internal `SendNotification` API and Auth email adapter | See [09-api-and-protobuf.md §3](../../plans/notification/09-api-and-protobuf.md) |
-| US-8.6 | Daily trading summary email | One email per day instead of one per trade |
-| US-8.7 | Price spike / low price alerts | From [functionalities](../../knowledge_pot/functionalities.md) |
-| US-8.8 | Arabic translations | Templates already keep strings separate |
-| US-8.9 | Admin broadcast tool | Send announcements to all or some users |
 
 ---
 
@@ -776,4 +770,4 @@ These are not needed for the project demo. Create them as backlog items, not spr
 | US-7.2 | Smart meter offline and online alerts | Notification | 7 | No | US-7.1, US-2.3 |
 | US-7.3 | Publish account events | Protobuf, Auth | 7 | No | - |
 | US-7.4 | Account and security notifications | Notification | 7 | No | US-7.3, US-4.2, US-5.2 |
-| US-8.1 - US-8.9 | Later improvements | Various | 8 | No | - |
+| US-8.1 - US-8.3 | Later improvements | Various | 8 | No | - |
