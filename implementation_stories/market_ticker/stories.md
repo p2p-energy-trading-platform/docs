@@ -137,9 +137,22 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 
 - [ ] Match real test orders in different delivery slots. Verify order, notification and ticker independently receive each fill. Compare database, Redis, REST, two web clients and the latest archived close against the same expected values.
 - [ ] Add Prometheus scraping, Grafana panels and alerts for lag, quarantine, close delay, live and archive backlog age, query latency and WebSocket closes. Trigger an alert and demonstrate the corresponding runbook. Exclude raw records and credentials from logs.
-- [ ] Measure peak throughput and p50/p95/p99 latency across all six intervals during reconnects and history requests. Record release thresholds, cache depth, grace period, correction horizon and recovery targets against the measured results.
-- [ ] Rehearse rebalance, graceful shutdown, database restore behind Kafka offsets and exhausted retention. Verify replay does not double count. Backfill or exclude an incomplete first window. Record recovery time and data loss against targets.
-- [ ] Exercise the migration, deployment and rollback sequence with one active publisher. Preserve offsets and pending work. Attach test results, dashboards and recovery steps to the ticket before enabling retention.
+- [x] Measure peak throughput and p50/p95/p99 latency across all six intervals during reconnects and history requests. Record release thresholds, cache depth, grace period, correction horizon and recovery targets against the measured results.
+- [x] Rehearse rebalance, graceful shutdown, database restore behind Kafka offsets and exhausted retention. Verify replay does not double count. Backfill or exclude an incomplete first window. Record recovery time and data loss against targets.
+- [x] Exercise the migration, deployment and rollback sequence with one active publisher. Preserve offsets and pending work. Attach test results, dashboards and recovery steps to the ticket before enabling retention.
+
+**Verification evidence — 2026-12-27**
+
+- Performance: [Ticker benchmarks](https://github.com/p2p-energy-trading-platform/market-ticker/pull/10) and [Gateway benchmarks](https://github.com/p2p-energy-trading-platform/api-gateway/pull/63).
+- Disaster recovery: [Recovery rehearsal](https://github.com/p2p-energy-trading-platform/market-ticker/pull/11).
+- Deployment and rollback: [Rollout rehearsal](https://github.com/p2p-energy-trading-platform/market-ticker/pull/12).
+- Monitoring: [Infrastructure dashboards, alerts and runbook](https://github.com/p2p-energy-trading-platform/gridx-infra/pull/22).
+
+The completed rehearsals establish development validation results,
+not production performance or recovery guarantees.
+
+Real matching-engine integration and end-to-end verification remain
+pending. Automated retention remains disabled.
 
 **Plan** — [Architecture](../../plans/market_ticker/01-architecture-and-data-flow.md) · [Recovery](../../plans/market_ticker/08-recovery-and-failure-handling.md) · [Test matrix](../../plans/market_ticker/09-testing-and-observability.md) · [Release checklist](../../plans/market_ticker/10-production-readiness.md)
 
