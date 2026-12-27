@@ -45,8 +45,8 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 **Acceptance criteria**
 
 - [x] Follow the order and billing Go layout with `cmd/ticker`, `cmd/migrate`, application wiring, validated environment configuration, structured logging, graceful shutdown and colocated tests. Include the Dockerfile, Compose service, Taskfile, example environment and CI checks.
-- [ ] Register the repository in the workspace Taskfile and root Compose. Reach Kafka, Redis and TimescaleDB through the shared network. Provision input and output topic access and an independent ticker consumer group.
-- [ ] Run embedded Goose migrations as the ticker role in `market_data`. Create the candle hypertable, trade and event tracking, quarantine, pending live updates and closed-candle outbox. Keep the nullable delivery slot on processed trades only. Verify access to private tables is restricted.
+- [x] Register the repository in the workspace Taskfile and root Compose. Reach Kafka, Redis and TimescaleDB through the shared network. Provision input and output topic access and an independent ticker consumer group.
+- [x] Run embedded Goose migrations as the ticker role in `market_data`. Create the candle hypertable, trade and event tracking, quarantine, pending live updates and closed-candle outbox. Keep the nullable delivery slot on processed trades only. Verify access to private tables is restricted.
 - [x] Demonstrate migration status and upgrade on clean and existing volumes. Invalid settings fail startup. Expose `/healthz`, gRPC health and `/metrics`. A missing migration prevents readiness.
 
 **Plan** — [Go layout](../../plans/market_ticker/11-service-folder-structure.md) · [Storage schema](../../plans/market_ticker/05-timescaledb-historical-storage.md) · [Configuration and provisioning](../../plans/market_ticker/10-production-readiness.md)
@@ -121,7 +121,7 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 **Acceptance criteria**
 
 - [x] Relay immutable closed snapshots from the outbox to `market-candles` with a stable interval/start key. Mark sent only after broker acknowledgement. Retry without blocking trade ingestion.
-- [ ] Provision a separate sink consumer group, compatible protobuf decoding, private bucket and restricted credentials. Document file format, batching, object paths, manifests and retention. Confirm open candles never enter the archive.
+- [x] Provision a separate sink consumer group, compatible protobuf decoding, private bucket and restricted credentials. Document file format, batching, object paths, manifests and retention. Confirm open candles never enter the archive.
 - [x] Interrupt publication after broker acknowledgement and interrupt upload before offset commit. Replay duplicates and deliver a correction before its original close. Verify the archive retains each logical version once and returns the highest revision for history.
 - [x] Reconcile archive coverage against TimescaleDB after a MinIO outage. Keep source records available until recovery and coverage checks pass.
 
@@ -136,7 +136,7 @@ Task 1 and Task 2 can run in parallel. Publish the SDKs early in Task 1 so Task 
 **Acceptance criteria**
 
 - [ ] Match real test orders in different delivery slots. Verify order, notification and ticker independently receive each fill. Compare database, Redis, REST, two web clients and the latest archived close against the same expected values.
-- [ ] Add Prometheus scraping, Grafana panels and alerts for lag, quarantine, close delay, live and archive backlog age, query latency and WebSocket closes. Trigger an alert and demonstrate the corresponding runbook. Exclude raw records and credentials from logs.
+- [x] Add Prometheus scraping, Grafana panels and alerts for lag, quarantine, close delay, live and archive backlog age, query latency and WebSocket closes. Trigger an alert and demonstrate the corresponding runbook. Exclude raw records and credentials from logs.
 - [x] Measure peak throughput and p50/p95/p99 latency across all six intervals during reconnects and history requests. Record release thresholds, cache depth, grace period, correction horizon and recovery targets against the measured results.
 - [x] Rehearse rebalance, graceful shutdown, database restore behind Kafka offsets and exhausted retention. Verify replay does not double count. Backfill or exclude an incomplete first window. Record recovery time and data loss against targets.
 - [x] Exercise the migration, deployment and rollback sequence with one active publisher. Preserve offsets and pending work. Attach test results, dashboards and recovery steps to the ticket before enabling retention.
